@@ -36,6 +36,7 @@ def not_a_php_script(name):
     except OSError as e:
         return f"{name} cannot be read: {e}"
     return None if b"php" in first else f"{name} is not a PHP script here (Alpine's is a shell wrapper)"
+COMPOSER_MISSING = not_a_php_script("composer")
 FIXTURE = os.path.abspath(os.path.join(os.path.dirname(__file__), "fixture", "phptest"))
 run, outcome, command = m.run, m.outcome, m.command
 
@@ -116,8 +117,12 @@ class Outputs(m.Matrix):
         self.assertSame(["phptest", "atexit"])
 
     @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
-    @unittest.skipIf(not_a_php_script("composer"), not_a_php_script("composer") or "")
+    @unittest.skipIf(COMPOSER_MISSING and not os.environ.get("PHP_REQUIRE_COMPOSER"), COMPOSER_MISSING or "")
     def test_composer(self):
+        # PHP_REQUIRE_COMPOSER (the CI sets it): a missing composer fails, so
+        # that a skip cannot pass for a test that ran.
+        if COMPOSER_MISSING:
+            self.fail(f"{COMPOSER_MISSING}, and PHP_REQUIRE_COMPOSER is set")
         m.wait_ready("composer")
         self.addCleanup(m.stop, "composer")
         self.assertSame(["composer", "--version"], env={"COMPOSER_ALLOW_SUPERUSER": "1"})
