@@ -1,4 +1,5 @@
-# On each pull request and each direct push to main: the client's unit tests, its static (musl) build as
+# On each pull request, each direct push to main, and by hand
+# (gh workflow run ci.yml --ref <branch>): the client's unit tests, its static (musl) build as
 # releases make it, the five regression suites in the Debian image of
 # docker/, as they run on the dev VPS, the Node suite (glibc and musl), the
 # stress suite (races) and ShellCheck.
@@ -9,6 +10,7 @@ on:
   push:
     branches: [main]  # a branch's run comes with its pull request; tags: release.yml has its own gates
   pull_request:
+  workflow_dispatch:  # to test a branch, or main again, without a pull request
 
 permissions:
   contents: read  # the jobs only read the repository

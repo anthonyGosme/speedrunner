@@ -2,8 +2,8 @@
 # publishes it, built once; then on each runner the client's unit tests, the
 # Python matrix, the shell, script, Ruby and stress suites, with the runner's
 # own Python and Ruby and the Node of nodejs.org, and PHP in a job of its own.
-# On each pull request, each direct push to main, every night, and before every
-# release (release.yml).
+# On each pull request, each direct push to main, every night, before every
+# release (release.yml), and by hand (gh workflow run macos.yml --ref <branch>).
 name: macos
 
 on:
@@ -11,6 +11,7 @@ on:
     branches: [main]  # a branch's run comes with its pull request; tags: release.yml has its own gates
   pull_request:
   workflow_call:
+  workflow_dispatch:  # to test a branch, or main again, without a pull request
   schedule:
     - cron: "47 3 * * *"  # rare failures show up over many runs
 
