@@ -1,0 +1,14 @@
+status: ready pid=60740 preload_ms=1012 modules=823 levels=1,2 learned=234 blacklisted=13 memo=0 gen=3 tty_read=1
+brew config                             native  1188.2 ms  served   644.7 ms  x1.84  same=True
+brew desc gh                            native  1281.2 ms  served   618.0 ms  x2.07  same=True
+brew deps gh                            native  1261.6 ms  served   619.9 ms  x2.03  same=True
+brew info gh                            native  1274.4 ms  served   638.5 ms  x2.00  same=True
+brew commands                           native  2084.8 ms  served  1316.4 ms  x1.58  same=False
+brew --cache gh                         native  1551.0 ms  served  1069.2 ms  x1.45  same=True
+brew leaves                             native  2055.9 ms  served  1511.8 ms  x1.36  same=True
+brew outdated                           native  2137.7 ms  served  1713.2 ms  x1.25  same=True
+brew uses --installed openssl@3         native  2669.7 ms  served  2083.5 ms  x1.28  same=True
+same outputs: 9
+speedrunner[69231] exiting: learned requires misbehaved: /usr/local/Homebrew/Library/Homebrew/vendor/portable-ruby/4.0.9/lib/ruby/4.0.0/rubygems/package.rb changed the env in the daemon
+speedrunner[69454] exiting: learned requires misbehaved: /usr/local/Homebrew/Library/Homebrew/vendor/portable-ruby/4.0.9/lib/ruby/4.0.0/rubygems/security.rb changed the env in the daemon
+speedrunner[69677] exiting: learned requires misbehaved: /usr/local/Homebrew/Library/Homebrew/vendor/portable-ruby/4.0.9/lib/ruby/4.0.0/rubygems/openssl.rb changed the env in the daemon

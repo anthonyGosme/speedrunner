@@ -1,0 +1,51 @@
+Benchmark 1: /root/speedrunner/gems-rb/bin/rubocop --version
+  Time (mean ± σ):     446.0 ms ±  41.3 ms    [User: 369.7 ms, System: 66.4 ms]
+  Range (min … max):   394.8 ms … 555.5 ms    20 runs
+ 
+Benchmark 2: /root/speedrunner/rb-env/client/target/release/speedrunner run rubocop -- --version
+  Time (mean ± σ):     109.2 ms ±  13.4 ms    [User: 1.3 ms, System: 0.2 ms]
+  Range (min … max):    97.0 ms … 156.4 ms    20 runs
+ 
+Benchmark 3: /root/speedrunner/gems-rb/bin/rubocop --cache false /tmp/tmp.QfgC9Pgfbf/sample.rb
+  Time (mean ± σ):     716.2 ms ±  49.0 ms    [User: 609.0 ms, System: 101.1 ms]
+  Range (min … max):   647.4 ms … 817.5 ms    20 runs
+ 
+Benchmark 4: /root/speedrunner/rb-env/client/target/release/speedrunner run rubocop -- --cache false /tmp/tmp.QfgC9Pgfbf/sample.rb
+  Time (mean ± σ):     161.7 ms ±  14.7 ms    [User: 1.0 ms, System: 0.5 ms]
+  Range (min … max):   148.0 ms … 206.8 ms    20 runs
+ 
+Benchmark 5: /root/speedrunner/gems-rb/bin/rake --version
+  Time (mean ± σ):      85.9 ms ±   5.5 ms    [User: 67.3 ms, System: 17.9 ms]
+  Range (min … max):    77.8 ms …  95.3 ms    20 runs
+ 
+Benchmark 6: /root/speedrunner/rb-env/client/target/release/speedrunner run rake -- --version
+  Time (mean ± σ):       8.9 ms ±   1.4 ms    [User: 0.9 ms, System: 0.4 ms]
+  Range (min … max):     6.8 ms …  13.0 ms    20 runs
+ 
+Benchmark 7: /root/speedrunner/gems-rb/bin/bundle --version
+  Time (mean ± σ):      99.0 ms ±   8.7 ms    [User: 78.4 ms, System: 19.2 ms]
+  Range (min … max):    89.8 ms … 128.8 ms    20 runs
+ 
+Benchmark 8: /root/speedrunner/rb-env/client/target/release/speedrunner run bundle -- --version
+  Time (mean ± σ):      11.5 ms ±   1.7 ms    [User: 1.0 ms, System: 0.3 ms]
+  Range (min … max):     8.6 ms …  14.2 ms    20 runs
+ 
+Benchmark 9: /usr/bin/gem --version
+  Time (mean ± σ):     108.2 ms ±   8.5 ms    [User: 86.7 ms, System: 19.9 ms]
+  Range (min … max):    99.3 ms … 128.5 ms    20 runs
+ 
+Benchmark 10: /root/speedrunner/rb-env/client/target/release/speedrunner run gem -- --version
+  Time (mean ± σ):       8.3 ms ±   1.3 ms    [User: 0.9 ms, System: 0.4 ms]
+  Range (min … max):     6.6 ms …  11.5 ms    20 runs
+ 
+Summary
+  '/root/speedrunner/rb-env/client/target/release/speedrunner run gem -- --version' ran
+    1.07 ± 0.24 times faster than '/root/speedrunner/rb-env/client/target/release/speedrunner run rake -- --version'
+    1.38 ± 0.29 times faster than '/root/speedrunner/rb-env/client/target/release/speedrunner run bundle -- --version'
+   10.30 ± 1.73 times faster than '/root/speedrunner/gems-rb/bin/rake --version'
+   11.88 ± 2.12 times faster than '/root/speedrunner/gems-rb/bin/bundle --version'
+   12.99 ± 2.26 times faster than '/usr/bin/gem --version'
+   13.10 ± 2.59 times faster than '/root/speedrunner/rb-env/client/target/release/speedrunner run rubocop -- --version'
+   19.40 ± 3.49 times faster than '/root/speedrunner/rb-env/client/target/release/speedrunner run rubocop -- --cache false /tmp/tmp.QfgC9Pgfbf/sample.rb'
+   53.51 ± 9.68 times faster than '/root/speedrunner/gems-rb/bin/rubocop --version'
+   85.93 ± 14.59 times faster than '/root/speedrunner/gems-rb/bin/rubocop --cache false /tmp/tmp.QfgC9Pgfbf/sample.rb'

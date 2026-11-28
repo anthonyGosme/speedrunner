@@ -484,6 +484,39 @@ class Preload(m.Matrix):
         finally:
             m.stop("rbtest", env)
 
+    def test_learned_file_that_changes_the_env(self):
+        # As bundler.rb (rubocop) or Homebrew's openssl.rb: a learned file
+        # that sets, changes and deletes variables as it loads is kept, and
+        # each child replays what it did, for Ruby, C and subprocesses. A
+        # client with another value for a key it read or wrote runs natively.
+        argv = ["rbtest", "lazy-setenv"]
+        start = {"RBTEST_SOURCE": "the daemon", "RBTEST_CHANGED_AT_LOAD": "v", "RBTEST_DROP_AT_LOAD": "x"}
+        env = self.daemon("1,2", **start)
+        try:
+            self.learn(env, [argv])
+            cache = self.cache(env)
+            self.assertTrue(any(f.endswith("/rbtest/lazy_setenv.rb") for f in cache["modules"]), cache)
+            _, out, _ = self.assertSame(argv, env=env)
+            self.assertEqual([json.loads(line) for line in out.splitlines()], [
+                {"name": "RBTEST_SET_AT_LOAD", "ruby": "from the daemon", "c": "from the daemon",
+                 "subprocess": "from the daemon"},
+                {"name": "RBTEST_CHANGED_AT_LOAD", "ruby": "v+changed", "c": "v+changed", "subprocess": "v+changed"},
+                {"name": "RBTEST_DROP_AT_LOAD", "ruby": None, "c": None, "subprocess": "<unset>"}])
+            others = [{"RBTEST_SOURCE": "a client"}, {"RBTEST_CHANGED_AT_LOAD": "w"},
+                      {"RBTEST_SET_AT_LOAD": "preset"}, {"RBTEST_DROP_AT_LOAD": "y"}]
+            for other in others:
+                with self.subTest(client=other):
+                    theirs = {**env, **other}
+                    native = outcome(run("native", argv, env=theirs))
+                    self.assertEqual(native, outcome(run("hs", argv, env=theirs, require_fast=False)))
+                    self.assertEqual(run("hs", argv, env=theirs).returncode, m.EXIT_NOT_FAST)
+            # Kept across a restart, from the cache.
+            m.stop("rbtest", env)
+            m.wait_ready("rbtest", env)
+            self.assertSame(argv, env=env)
+        finally:
+            m.stop("rbtest", env)
+
     def test_learned_set_survives_restart(self):
         env = self.daemon("1,2")
         try:

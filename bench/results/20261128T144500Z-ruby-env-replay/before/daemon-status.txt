@@ -1,0 +1,4 @@
+ready pid=3859063 preload_ms=79 modules=510 levels=1,2 learned=357 blacklisted=616 memo=0 gen=1 tty_read=1
+ready pid=3859070 preload_ms=51 modules=182 levels=1,2 learned=0 blacklisted=0 memo=0 gen=0 tty_read=-
+ready pid=3859077 preload_ms=62 modules=204 levels=1,2 learned=19 blacklisted=0 memo=0 gen=1 tty_read=-
+ready pid=3859084 preload_ms=89 modules=148 levels=1,2 learned=45 blacklisted=0 memo=0 gen=1 tty_read=-

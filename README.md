@@ -304,8 +304,8 @@ Homebrew 7.0.11 on an Intel Mac, 192 formulae installed, auto-update off, median
 | `brew uses --installed openssl@3` | 2281 ms | 1794 ms | x1.3 |
 
 Outputs identical to native, 19 commands compared, errors included. About half a second saved on every call;
-what stays is brew's bash preamble (about 240 ms: git, Xcode's tools), the work each command does, and openssl,
-which changes the environment as it loads and is not preloaded. Commands that stay in bash (`brew list`,
+what stays is brew's bash preamble (about 240 ms: git, Xcode's tools) and the work each command does. Since 1.2.0
+openssl, which changes the environment as it loads, is preloaded too: `brew commands` x1.8, the rest unchanged. Commands that stay in bash (`brew list`,
 `brew --prefix`) are left as they are. [Protocol and every run](bench/results/20261116T001200Z-brew-b1-mac/ANALYSE.md).
 
 ### Through uv run
