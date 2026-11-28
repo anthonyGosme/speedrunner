@@ -24,14 +24,18 @@ HS_BIN = m.HS_BIN
 LARAVEL = os.environ.get("PHP_LARAVEL")
 
 
-def php_script(name):
-    """name, on the tests' PATH, is a script run by PHP: what speedrunner serves."""
+def not_a_php_script(name):
+    """Why name, on the tests' PATH, is not a script run by PHP, what
+    speedrunner serves; None if it is one."""
     path = shutil.which(name, path=m.BASE_ENV["PATH"])
+    if not path:
+        return f"{name} is not installed here"
     try:
-        with open(path or "", "rb") as f:
-            return b"php" in f.readline()
-    except OSError:
-        return False
+        with open(path, "rb") as f:
+            first = f.readline()
+    except OSError as e:
+        return f"{name} cannot be read: {e}"
+    return None if b"php" in first else f"{name} is not a PHP script here (Alpine's is a shell wrapper)"
 FIXTURE = os.path.abspath(os.path.join(os.path.dirname(__file__), "fixture", "phptest"))
 run, outcome, command = m.run, m.outcome, m.command
 
@@ -112,7 +116,7 @@ class Outputs(m.Matrix):
         self.assertSame(["phptest", "atexit"])
 
     @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
-    @unittest.skipUnless(php_script("composer"), "composer is not a PHP script here (Alpine: a shell wrapper)")
+    @unittest.skipIf(not_a_php_script("composer"), not_a_php_script("composer") or "")
     def test_composer(self):
         m.wait_ready("composer")
         self.addCleanup(m.stop, "composer")

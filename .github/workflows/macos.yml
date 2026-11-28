@@ -107,7 +107,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-26]
-        php: [php@8.4, php]  # php: Homebrew's current, 8.5
+        php: [php@8.4, php]  # php: Homebrew's current, 8.6 on 2026-11-28
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -115,6 +115,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: brew install "$PHP_FORMULA" && echo "$(brew --prefix "$PHP_FORMULA")/bin" >> "$GITHUB_PATH"
+      # macos-26's image has no composer any more: without it, test_composer
+      # would be skipped there, and the bench would fail.
+      - run: command -v composer || brew install composer
       - run: php -v && php -m | grep -iE '^(ffi|pcntl|posix|zend opcache)$'
       - uses: actions/download-artifact@v8
         with:
@@ -127,8 +130,9 @@ jobs:
       - run: |
           echo "HS_PATH=$PWD/tests/fixture/phptest/bin:$(brew --prefix "$PHP_FORMULA")/bin" >> "$GITHUB_ENV"
       - run: python3 tests/test_php.py -v
-      - name: warm bench, indicative on a shared runner
+      # Times are only printed, never judged: what fails it is a call not
+      # served or an output that differs from the native one.
+      - name: warm bench, times indicative on a shared runner
         run: python3 bench/macos/warm.py "$HS_BIN" 10 "$HS_PATH" -- phptest argv x -- composer --version
-        continue-on-error: true
       - if: failure()
         run: tail -n 60 /tmp/hs-matrix-*/run/speedrunner/*.log /tmp/hs-matrix-*/*/run/speedrunner/*.log || true
