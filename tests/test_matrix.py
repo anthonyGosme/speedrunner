@@ -39,6 +39,7 @@ HS_BIN = os.environ.get("HS_BIN")
 MACOS = sys.platform == "darwin"
 TOOLS = ("hstest", "aws")
 EXIT_NOT_FAST = 124
+PRLIMIT = None if MACOS else shutil.which("prlimit")  # util-linux: to lower a process's fd limit
 
 
 def make_env(root):
@@ -1465,6 +1466,10 @@ class Failures(Matrix):
             self.assertEqual(read_frame(sock), (b"X", struct.pack("<i", 0)))
         self.assertEqual(read_lines(mark), ["start", "done"])
 
+    @unittest.skipUnless(HS_BIN and PRLIMIT, "needs the speedrunner client, and Linux's prlimit")
+    def test_spare_whose_accept_fails(self):
+        check_spare_whose_accept_fails(self, "hstest")
+
     @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
     def test_client_that_closed_its_side_is_not_taken_for_gone(self):
         check_client_closed_its_side_only(self, "hstest", ROOT)
@@ -2462,6 +2467,73 @@ def check_client_closed_its_side_only(case, tool, root):
             kind, payload = read_frame(sock)
     case.assertIn((kind, payload), [(b"X", struct.pack("<i", 0)), (b"W", b"\0" + struct.pack("<i", 0))])
     case.assertEqual(read_lines(mark), ["start", "done"])
+
+
+def children_of(pid):
+    """Linux: the pids whose parent is pid."""
+    kids = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                with open(f"/proc/{entry}/stat") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+            except OSError:
+                continue
+            if int(fields[1]) == pid:
+                kids.append(int(entry))
+    return kids
+
+
+def running(pid):
+    """Linux: pid is there, and not a zombie: left, not yet reaped."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def check_spare_whose_accept_fails(case, tool):
+    """Out of fds, a waiting spare's accept fails, and the failure lasts.
+    The spare must leave, not spin on it, and leave as a process of the
+    daemon's own, without the tool's exit hooks; the call is served by the
+    next one. prlimit on the spare: the lowest free fd becomes its limit."""
+    root, env = private_daemon(tool)
+    try:
+        argv = [tool, "interleave"]
+        for _ in range(2):
+            served_soon(argv, env)
+        daemon = int(status_field(status(tool, env), "pid"))
+        deadline = time.monotonic() + 20
+        while True:
+            # The spare alone, for a second: a served child may still be
+            # tearing down, and learned imports replace the spare once.
+            kids = children_of(daemon)
+            time.sleep(1)
+            case.assertLess(time.monotonic(), deadline, kids)
+            if len(kids) != 1 or children_of(daemon) != kids or not running(kids[0]):
+                continue
+            spare = kids[0]
+            free = 0
+            while os.path.exists(f"/proc/{spare}/fd/{free}"):
+                free += 1
+            if subprocess.run([PRLIMIT, "--pid", str(spare), f"--nofile={free}:"],
+                              capture_output=True).returncode == 0 and running(spare):
+                break
+        case.assertEqual(outcome(run("hs", argv, env=env, require_fast=False)), outcome(run("native", argv)))
+        deadline = time.monotonic() + 5
+        while running(spare) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        alive = running(spare)
+        if alive:
+            os.kill(spare, signal.SIGKILL)
+        log = open_log(tool_socket(tool, env))
+        case.assertFalse(alive, "the spare still runs, spinning on its failed accept")
+        case.assertIn(b"spare failed before its client", log)
+        case.assertNotIn(b"Traceback", log)  # Python: no exception, and so no exit hook, in the spare
+        served_soon(argv, env)
+    finally:
+        stop(tool, env)
 
 
 def check_output_not_read_in_time(case, tool, argv):

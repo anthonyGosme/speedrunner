@@ -516,6 +516,10 @@ class Failures(m.Matrix):
         finally:
             m.stop("nodetest", env)
 
+    @unittest.skipUnless(m.PRLIMIT, "needs Linux's prlimit")
+    def test_spare_whose_accept_fails(self):
+        m.check_spare_whose_accept_fails(self, "nodetest")
+
     def test_client_that_closed_its_side_is_not_taken_for_gone(self):
         m.check_client_closed_its_side_only(self, "nodetest", m.ROOT)
         self.assertIn(b"still there", m.open_log(m.tool_socket("nodetest")))

@@ -140,7 +140,9 @@ const SIG = { HUP: signals.SIGHUP, INT: signals.SIGINT, USR1: signals.SIGUSR1, T
               CHLD: signals.SIGCHLD };
 const CAUGHT = [SIG.CHLD, SIG.TERM, SIG.USR1, SIG.INT, SIG.HUP];
 const TOOL_SIGNALS = ["SIGCHLD", "SIGTERM", "SIGUSR1", "SIGINT", "SIGHUP"];
-const EINTR = -4, EAGAIN = -11;
+// The addon returns -errno, whose values differ on macOS (EAGAIN is 35).
+const { EINTR, EAGAIN, ECONNABORTED } = Object.fromEntries(
+  ["EINTR", "EAGAIN", "ECONNABORTED"].map((name) => [name, -require("node:os").constants.errno[name]]));
 // What Node reads at its own start: a client with other values runs natively.
 const STARTUP_ENV = (key) => key.startsWith("NODE_") || ["UV_THREADPOOL_SIZE", "LANG", "LC_ALL", "LC_MESSAGES"].includes(key);
 
@@ -956,7 +958,10 @@ function runSpare(lsock, ctlFd, inherited) {
   ctl = ctlFd;
   for (;;) {
     const r = sys.poll([lsock, ctlFd], -1);
-    if (!Array.isArray(r)) continue;
+    if (!Array.isArray(r)) {
+      if (r === EINTR) continue;
+      spareFailed("poll", r);
+    }
     if (r[1] !== 0) sys.exit(0); // retired, or the daemon is gone
     const c = sys.accept(lsock);
     if (c >= 0) {
@@ -966,7 +971,17 @@ function runSpare(lsock, ctlFd, inherited) {
       serveChild(c);
       return;
     }
+    if (![EAGAIN, EINTR, ECONNABORTED].includes(c)) spareFailed("accept", c);
+    // else another spare took it, or its client left
   }
+}
+
+// Out of fds or memory, say: the error would last, and the spare would spin
+// on it. Nothing has run: the call waits in the listening queue for the spare
+// the parent forks next, and three failures in a row disable the daemon.
+function spareFailed(call, r) {
+  log(`spare failed before its client: ${call}: errno ${-r}`);
+  sys.exit(0);
 }
 
 // One control message: [kind, payload, fds], or [null] at end of file.

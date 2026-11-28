@@ -1893,7 +1893,11 @@ module Speedrunner
       loop do
         readable, = IO.select([server, ctl])
         exit!(0) if readable.include?(ctl) # retired, or the daemon is gone
-        conn = server.accept_nonblock(exception: false)
+        begin
+          conn = server.accept_nonblock(exception: false)
+        rescue Errno::ECONNABORTED
+          next # its client left
+        end
         break unless conn == :wait_readable # else another spare took it
       end
       server.close

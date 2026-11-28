@@ -2364,28 +2364,38 @@ def run_spare(state, lsock, ctl, inherited):
 
     Returns the tool's exit code, or never returns.
     """
-    signal.set_wakeup_fd(-1)  # before closing the pipe it points to
-    for sig in (signal.SIGCHLD, signal.SIGTERM, signal.SIGUSR1):
-        signal.signal(sig, signal.SIG_DFL)
-    for fd in inherited:
-        os.close(fd)  # other clients must see EOF when their own child exits
-    if isinstance(state.watch, KqueueWatch):
-        state.watch.drop()
-    if state.start_cwd_fd is not None:
-        os.close(state.start_cwd_fd)
-        state.start_cwd_fd = None
-    os.setpgid(0, 0)
-    while True:
-        readable, _, _ = select.select([lsock, ctl], [], [])
-        if ctl in readable:
-            os._exit(0)  # retired, or the daemon is gone
-        try:
-            conn, _ = lsock.accept()
-        except BlockingIOError:
-            continue  # another spare took it
-        break
-    lsock.close()
-    conn.setblocking(True)
+    try:
+        signal.set_wakeup_fd(-1)  # before closing the pipe it points to
+        for sig in (signal.SIGCHLD, signal.SIGTERM, signal.SIGUSR1):
+            signal.signal(sig, signal.SIG_DFL)
+        for fd in inherited:
+            os.close(fd)  # other clients must see EOF when their own child exits
+        if isinstance(state.watch, KqueueWatch):
+            state.watch.drop()
+        if state.start_cwd_fd is not None:
+            os.close(state.start_cwd_fd)
+            state.start_cwd_fd = None
+        os.setpgid(0, 0)
+        while True:
+            readable, _, _ = select.select([lsock, ctl], [], [])
+            if ctl in readable:
+                os._exit(0)  # retired, or the daemon is gone
+            try:
+                conn, _ = lsock.accept()
+            except (BlockingIOError, ConnectionAbortedError):
+                continue  # another spare took it, or its client left
+            break
+        lsock.close()
+        conn.setblocking(True)
+    except BaseException as exc:
+        # Out of fds or memory, say. Nothing has run: the call waits in the
+        # listening queue for the spare the parent forks next, and three
+        # failures in a row disable the daemon. Out by _exit: an exception
+        # would leave by the daemon's atexit handlers, the tool's among them,
+        # and only_in_the_daemon cannot tell a spare without a client from
+        # the daemon.
+        log(f"spare failed before its client: {exc!r}")
+        os._exit(0)
     CHILD["ctl"] = ctl
     CHILD["memo"] = state.memo
     if 2 in state.levels:
@@ -2394,8 +2404,12 @@ def run_spare(state, lsock, ctl, inherited):
         order = CHILD["import_order"]
         sys.addaudithook(lambda event, args: order.append(args[0]) if event == "import" else None)
     # The parent keeps a copy, to send the wait status and replace us.
-    ctl.sendmsg([b"A" + struct.pack("<I", 0)],
-                [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", conn.fileno()))])
+    try:
+        ctl.sendmsg([b"A" + struct.pack("<I", 0)],
+                    [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", conn.fileno()))])
+    except OSError as exc:
+        log(f"spare failed before its client: {exc!r}")
+        os._exit(0)  # the client sees the connection close before our hello: native
     return serve_child(state, conn)
 
 

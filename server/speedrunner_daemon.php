@@ -48,7 +48,7 @@ final class Daemon
     const MSG_NOSIGNAL = self::MACOS ? 0x80000 : 0x4000, MSG_CMSG_CLOEXEC = self::MACOS ? 0 : 0x40000000;
     const POLLIN = 1, F_SETFD = 2, FD_CLOEXEC = 1, LOCK_EX = 2, LOCK_NB = 4;
     const F_SETFL = 4, O_NONBLOCK = self::MACOS ? 4 : 0o4000, F_GETPATH = 50;
-    const EINTR = 4, EAGAIN = self::MACOS ? 35 : 11;
+    const EINTR = 4, EAGAIN = self::MACOS ? 35 : 11, ECONNABORTED = self::MACOS ? 53 : 103;
     // struct cmsghdr: size_t len then two ints, 8-aligned (Linux); a 32-bit
     // len, 4-aligned (macOS).
     const CMSG_HDR = self::MACOS ? 12 : 16, CMSG_ALIGN = self::MACOS ? 4 : 8;
@@ -746,6 +746,16 @@ final class Daemon
         return null;
     }
 
+    /** Out of fds or memory, say: the error would last, and the spare would
+     *  spin on it. Nothing has run: the call waits in the listening queue for
+     *  the spare the parent forks next, and three failures in a row disable
+     *  the daemon. */
+    private static function spareFailed(string $call, int $errno): never
+    {
+        self::log("spare failed before its client: $call: " . posix_strerror($errno));
+        exit(0);
+    }
+
     /** Runs in a forked spare: wait for one client, then serve it. */
     private static function runSpare(int $lsock, int $ctl, array $inherited): void
     {
@@ -769,15 +779,22 @@ final class Daemon
             $pfds[1]->events = self::POLLIN;
             $pfds[1]->revents = 0;
             if ($c->poll($pfds, 2, -1) < 0) {
-                continue;
+                if (self::errno() === self::EINTR) {
+                    continue;
+                }
+                self::spareFailed('poll', self::errno());
             }
             if ($pfds[1]->revents !== 0) {
                 exit(0); // retired, or the daemon is gone
             }
             $conn = self::accept($lsock);
             if ($conn >= 0) {
-                break; // else another spare took it
+                break;
             }
+            $errno = self::errno();
+            if (!in_array($errno, [self::EAGAIN, self::EINTR, self::ECONNABORTED], true)) {
+                self::spareFailed('accept', $errno);
+            } // else another spare took it, or its client left
         }
         $c->close($lsock);
         // The parent keeps a copy, to send the wait status and replace us.
