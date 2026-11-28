@@ -96,9 +96,10 @@ for t in "${selected[@]}"; do
 done
 wait
 
-# One row per target: each suite's result, from its "== suite" block.
+# One row per target: each suite's result, from its "== suite" block: tests
+# run, and of those, skipped (s:), so that a test that never ran shows.
 failed=0
-printf "%-14s %-8s %-8s %-8s %-8s %-8s %-8s %-8s %-8s %-8s\n" target matrix shell scripts ruby php node stress install docs
+printf "%-14s %-11s %-11s %-11s %-11s %-11s %-11s %-11s %-11s %-11s\n" target matrix shell scripts ruby php node stress install docs
 for t in "${selected[@]}"; do
   IFS='|' read -r name _ <<< "$t"
   log=$logs/$name.log
@@ -114,8 +115,10 @@ for suite in ("matrix", "shell", "scripts", "ruby", "php", "node", "stress", "in
     body = m.group(1)
     ran = re.search(r"Ran (\d+) tests?", body)
     ok = re.search(r"^OK", body, re.M)
-    cells.append(f"{'ok' if ok else 'FAIL'}:{ran.group(1) if ran else '?'}")
-print(" ".join(f"{c:<8}" for c in cells))
+    skipped = re.search(r"^(?:OK|FAILED) \(.*\bskipped=(\d+)", body, re.M)
+    cells.append(f"{'ok' if ok else 'FAIL'}:{ran.group(1) if ran else '?'}"
+                 + (f" s:{skipped.group(1)}" if skipped else ""))
+print(" ".join(f"{c:<11}" for c in cells))
 PY
 )
   status=$(cat "$log.status" 2>/dev/null || echo "?")

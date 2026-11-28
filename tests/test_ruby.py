@@ -112,7 +112,7 @@ class AsNatively(m.Matrix):
           marker = ARGV[1]
           at_exit { File.write(marker, "#{Process.pid}\n", mode: "a") unless Process.pid == MAIN }
           probe = S.in_child(:fallback) { raise "boom" }
-          broken = Class.new(UNIXServer) { def accept_nonblock(*) = raise(Errno::ECONNABORTED) }
+          broken = Class.new(UNIXServer) { def accept_nonblock(*) = raise(Errno::EMFILE) }
           dir = Dir.mktmpdir
           server = broken.new(File.join(dir, "s"))
           client = UNIXSocket.new(File.join(dir, "s"))
@@ -680,6 +680,10 @@ class Failures(m.Matrix):
         p = subprocess.run([*ruby, "-e", code, os.path.join(repo, "server", "speedrunner_daemon.rb")],
                            capture_output=True, env=m.BASE_ENV, timeout=30)
         self.assertEqual((p.stdout, p.stderr), (b"ok\n", b""))
+
+    @unittest.skipUnless(m.PRLIMIT, "needs Linux's prlimit")
+    def test_spare_whose_accept_fails(self):
+        m.check_spare_whose_accept_fails(self, "rbtest")
 
     def test_client_that_closed_its_side_is_not_taken_for_gone(self):
         m.check_client_closed_its_side_only(self, "rbtest", m.ROOT)
