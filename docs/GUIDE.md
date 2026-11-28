@@ -722,6 +722,13 @@ and none runs a command twice.
   restarted. It cannot see reads made in C (`getenv`, a native extension opening a
   file), nor the terminal's size read at load. A clock read at load is the
   daemon's (rspec's load time is corrected).
+- **Variables set as a tool loads are there from the start.** A module or file
+  that sets, changes or removes environment variables as it loads (bundler
+  copies the environment into `BUNDLER_ORIG_*`, Homebrew's openssl sets a
+  certificate path) has done so once, in the daemon; each call replays it before
+  the tool runs. The tool sees the same variables natively, from the moment that
+  file loads; served, from its first line. A call whose environment differs on
+  one of those variables, or on one the file read, runs natively.
 - **A tool that keeps the current directory it loaded in** (prettier, az, bundler)
   is served only from the directory its daemon started in: anywhere else it runs
   natively, with the right result. Once that directory has gone unused for 30 s

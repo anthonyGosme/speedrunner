@@ -179,6 +179,11 @@ module Rbtest
       p [Rbtest::LazyPlain::VALUE, Rbtest::LazyEnv::VALUE, Rbtest::LazyArgv::VALUE]
     end
 
+    def cmd_lazy_setenv(_args)
+      require "rbtest/lazy_setenv"
+      cmd_env(%w[RBTEST_SET_AT_LOAD RBTEST_CHANGED_AT_LOAD RBTEST_DROP_AT_LOAD])
+    end
+
     def cmd_project(_args)
       # As rspec: the project's directories on the load path, then its files
       # by name (a spec_helper that configures the run).

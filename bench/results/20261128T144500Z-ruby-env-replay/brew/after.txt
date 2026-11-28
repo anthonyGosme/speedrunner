@@ -1,0 +1,11 @@
+status: ready pid=20433 preload_ms=418 modules=1206 levels=1,2 learned=602 blacklisted=0 memo=0 gen=5 tty_read=1
+brew config                             native  1259.9 ms  served   620.5 ms  x2.03  same=True
+brew desc gh                            native  1184.6 ms  served   581.1 ms  x2.04  same=True
+brew deps gh                            native  1204.8 ms  served   594.3 ms  x2.03  same=True
+brew info gh                            native  1236.7 ms  served   637.9 ms  x1.94  same=True
+brew commands                           native  1891.9 ms  served  1033.5 ms  x1.83  same=True
+brew --cache gh                         native  1429.9 ms  served   923.0 ms  x1.55  same=True
+brew leaves                             native  2186.9 ms  served  1618.4 ms  x1.35  same=True
+brew outdated                           native  2318.1 ms  served  1680.0 ms  x1.38  same=True
+brew uses --installed openssl@3         native  2903.7 ms  served  2334.9 ms  x1.24  same=True
+same outputs: 9

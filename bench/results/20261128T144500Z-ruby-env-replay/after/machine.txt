@@ -1,0 +1,5 @@
+date: 2026-11-28T15:20:07Z
+git: feat/rb-env-replay
+loadavg: 0.64 0.32 0.28 1/1332 3899372
+Linux my-vps 6.1.0-50-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02) x86_64 GNU/Linux
+ruby 3.1.2p20 (2022-04-12 revision 4491bb740a) [x86_64-linux-gnu]

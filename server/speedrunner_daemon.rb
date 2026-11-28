@@ -1016,6 +1016,22 @@ module Speedrunner
     end
   end
 
+  # What a learned file changed in ENV as it loaded (bundler.rb copies the
+  # environment, Homebrew's openssl.rb sets a certificate path), added to
+  # what the script's own requires changed: each child replays it over its
+  # client's env, as natively the file would have. A client with another
+  # value for one of those keys, or for one read meanwhile, runs natively
+  # (why_not_fast). Unlike natively, the variables are there from the start
+  # of the run, not from the moment the file loads.
+  def self.keep_env_change(state, before)
+    after = ENV.to_h
+    after.each { |k, v| state.import_env_changed[k] = v if before[k] != v }
+    (before.keys - after.keys).each do |k|
+      state.import_env_changed.delete(k)
+      state.import_env_deleted |= [k]
+    end
+  end
+
   # Require vetted files in the daemon, in order. A file that fails is
   # blacklisted. Returns why the daemon must restart, or nil.
   def self.import_in_daemon(state, files)
@@ -1045,10 +1061,10 @@ module Speedrunner
           TtyReads::SEEN.each { |fd, was| state.import_tty_read[fd] = was unless state.import_tty_read.key?(fd) }
         end
         keep_file_reads(state)
+        keep_env_change(state, env_before)
         why = if LOCK_SEEN[0] then LOCK_AT_LOAD
               elsif output != ["".b, "".b] then "printed in the daemon"
               elsif argv_read then "read the command line in the daemon"
-              elsif ENV.to_h != env_before then "changed the env in the daemon"
               elsif threads_running? then "started a thread in the daemon"
               end
         if why # cannot be undone
@@ -1188,13 +1204,11 @@ module Speedrunner
           verdict["ok"] << file # came with an earlier, clean require
           next
         end
-        env_before = ENV.to_h
         why = begin
           output, argv_read = reads_argv { capture_fds(tty) { require file } }
           if LOCK_SEEN[0] then LOCK_AT_LOAD
           elsif output != ["".b, "".b] then "prints at load" # natively mid-run
           elsif argv_read then "reads the command line at load"
-          elsif ENV.to_h != env_before then "changes the env at load"
           elsif threads_running? then "starts a thread at load"
           elsif (m = mismatch.call(file)) then m
           elsif each && cf_unsafe? then "uses CoreFoundation at load"
@@ -1250,7 +1264,9 @@ module Speedrunner
   def self.cache_file(state)
     base = ENV["XDG_CACHE_HOME"].to_s.empty? ? File.join(Dir.home, ".cache") : ENV["XDG_CACHE_HOME"]
     # 2: from 0.4.3, nothing of a project; an earlier cache may hold some.
-    key = Digest::SHA256.hexdigest([2, state.script, RbConfig.ruby, RUBY_VERSION, state.fingerprint].inspect)
+    # 3: from 1.2.0, a file that changes ENV as it loads is kept; an earlier
+    # cache refuses it, and what loads it.
+    key = Digest::SHA256.hexdigest([3, state.script, RbConfig.ruby, RUBY_VERSION, state.fingerprint].inspect)
     File.join(base, "speedrunner", "#{state.tool}-#{key[0, 16]}.json")
   end
 
