@@ -814,17 +814,20 @@ final class Daemon
      * daemon's arguments. Removes argv and argc from it, through FFI on
      * core_globals (PG), so that getopt() falls back to the $argv each child
      * sets, as with register_argc_argv=0 before 8.5. The struct is 8.5's, up
-     * to the fields after http_globals; it is used only if the fields around
-     * them hold what ini_get() says. The internal copy and $_SERVER share
-     * one array here, so $_SERVER tells whether it worked.
+     * to the fields after http_globals, with the bool 8.6 added after
+     * display_startup_errors (error_include_args), which moves what follows by
+     * 8 bytes; it is used only if the fields around them hold what ini_get()
+     * says. The internal copy and $_SERVER share one array here, so $_SERVER
+     * tells whether it worked.
      */
     private static function dropInternalArgv(): bool
     {
         try {
+            $flags = PHP_VERSION_ID >= 80600 ? 'display_startup_errors, error_include_args,' : 'display_startup_errors,';
             $ffi = \FFI::cdef('
                 typedef struct {
                     int64_t output_buffering;
-                    uint8_t implicit_flush, enable_dl, display_errors, display_startup_errors,
+                    uint8_t implicit_flush, enable_dl, display_errors, ' . $flags . '
                             log_errors, ignore_repeated_errors, ignore_repeated_source, report_memleaks;
                     char *output_handler, *unserialize_callback_func;
                     int64_t serialize_precision, memory_limit, max_memory_limit, max_input_time;
@@ -841,8 +844,8 @@ final class Daemon
                     uint64_t tick_functions[7];  /* zend_llist */
                     struct { void *arr; uint32_t type_info, u2; } http_globals[6];
                     uint8_t expose_php, register_argc_argv, auto_globals_jit;
-                } php_core_globals_85;
-                extern php_core_globals_85 core_globals;
+                } php_core_globals_8x;
+                extern php_core_globals_8x core_globals;
                 int zend_hash_str_del(void *ht, const char *key, size_t len);');
             $pg = $ffi->core_globals;
             $server = $pg->http_globals[3];  // TRACK_VARS_SERVER
