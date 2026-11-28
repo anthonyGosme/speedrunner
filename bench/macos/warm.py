@@ -6,12 +6,15 @@ interleaved, the fast path required (SPEEDRUNNER_REQUIRE_FAST=1). Outputs
 
 Wall times without subprocess's timeout, which polls (§11). Prints one JSON
 line per command: native and served medians, min and max, in ms, the gain,
-and whether the outputs are the same.
+and whether the outputs are the same. Times are never judged. A command not
+found on PATH is skipped, said so; it exits with 1 if a call was not served
+or an output differed from the native one.
 
 Usage: python warm.py <speedrunner> <runs> <PATH dirs> -- <tool args> [-- <tool args>]...
 """
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -39,7 +42,11 @@ def main():
            "XDG_RUNTIME_DIR": os.path.join(root, "run"), "XDG_CACHE_HOME": os.path.join(root, "cache")}
     os.makedirs(env["XDG_RUNTIME_DIR"], mode=0o700)
     fast_env = {**env, "SPEEDRUNNER_REQUIRE_FAST": "1"}
+    different = []
     for argv in commands:
+        if not shutil.which(argv[0], path=env["PATH"]):
+            print(json.dumps({"command": " ".join(argv), "skipped": "not found on PATH"}), flush=True)
+            continue
         served = [hs, "run", argv[0], "--", *argv[1:]]
         subprocess.run([hs, "prewarm", argv[0]], env=env, capture_output=True)
         for _ in range(3):
@@ -65,6 +72,10 @@ def main():
                       "min_ms": round(min(v) * 1000, 1), "max_ms": round(max(v) * 1000, 1)}
         row["gain"] = round(row["native"]["median_ms"] / row["served"]["median_ms"], 1)
         print(json.dumps(row), flush=True)
+        if not row["same_output"]:
+            different.append(row["command"])
+    if different:
+        raise SystemExit(f"output differs from the native one: {different}")
 
 
 if __name__ == "__main__":
