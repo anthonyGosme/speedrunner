@@ -656,6 +656,8 @@ module Speedrunner
   # level, so that IO objects created meanwhile stay the real ones. On the
   # fds a TtyStandIn covers, a pty stands in, so that code checking for a
   # terminal finds what the client that started us has.
+  def self.last_capture = @last_capture || "none"
+
   def self.capture_fds(tty = nil)
     [STDOUT, STDERR].each(&:flush)
     [1, 2].each { |fd| settle_pty(tty.master[fd], tty.slave[fd]) if tty&.covers?(fd) }
@@ -674,6 +676,9 @@ module Speedrunner
       STDIN.reopen(tty.slave[0]) if tty&.covers?(0)
       STDOUT.reopen(tty&.covers?(1) ? tty.slave[1] : sinks[0])
       STDERR.reopen(tty&.covers?(2) ? tty.slave[2] : sinks[1])
+      # For the log: a load's output once came back empty, cause unknown.
+      @last_capture = [1, 2].map { |fd| "fd #{fd} #{tty&.covers?(fd) ? "pty" : "file"}" }.join(", ") +
+                      "; sync #{STDOUT.sync}/#{STDERR.sync}; $VERBOSE #{$VERBOSE.inspect}"
       draining_ptys(sinks.grep_v(File), drained) do
         yield
       ensure # what is buffered may fill a pty too
@@ -694,7 +699,19 @@ module Speedrunner
       STDOUT.sync, STDERR.sync = syncs
     end
     sinks.each_with_index.map do |f, i|
-      f.is_a?(File) ? (f.rewind; f.read.b) : read_to_mark(f, drained[f], marks[i + 1])
+      next (f.rewind; f.read.b) if f.is_a?(File)
+
+      fd = i + 1
+      data = read_to_mark(f, drained[f], marks[fd])
+      # A second mark, written once the first is read: what comes between
+      # them was printed by the load, yet reached the pty after its end.
+      # Returned as complete, it would be missing from every run.
+      late = new_pty_mark
+      tty.slave[fd].syswrite(late)
+      rest = read_to_mark(f, "".b, late)
+      raise OutputLost, "#{rest.bytesize} bytes of fd #{fd} came after the end of the load" unless rest.empty?
+
+      data
     end
   ensure
     (saved || []).each(&:close)
@@ -1960,8 +1977,8 @@ module Speedrunner
       return
     end
     log("preloaded #{state.tool} in #{(state.preload_s * 1000).round} ms, started by " \
-        "#{state.origin}; printed #{state.import_output[0].bytesize}+#{state.import_output[1].bytesize} bytes; " \
-        "#{status_text(state)}")
+        "#{state.origin}; printed #{state.import_output[0].bytesize}+#{state.import_output[1].bytesize} bytes " \
+        "(#{last_capture}); #{status_text(state)}")
 
     wake_r, wake_w = IO.pipe
     stop = [nil]

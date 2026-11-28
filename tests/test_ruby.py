@@ -517,6 +517,27 @@ class Preload(m.Matrix):
         finally:
             m.stop("rbtest", env)
 
+    def test_log_says_how_the_load_was_captured(self):
+        # A load's output once came back empty under stress, cause unknown:
+        # the log gives the bytes, and how they were captured, from a pty
+        # stand-in when the client that started the daemon had a terminal.
+        for tty in (False, True):
+            with self.subTest(tty=tty):
+                root = tempfile.mkdtemp(dir=m.ROOT)
+                env = {"XDG_RUNTIME_DIR": os.path.join(root, "run"), "XDG_CACHE_HOME": os.path.join(root, "cache")}
+                os.makedirs(env["XDG_RUNTIME_DIR"], mode=0o700)
+                try:
+                    run("hs", ["rbtest", "argv"], env=env, tty=tty, require_fast=False)  # starts it
+                    deadline = time.monotonic() + 30
+                    while not m.status("rbtest", env).startswith("ready"):
+                        self.assertLess(time.monotonic(), deadline, m.status("rbtest", env))
+                        time.sleep(0.1)
+                    how = "pty" if tty else "file"
+                    self.assertRegex(m.open_log(m.tool_socket("rbtest", env)).decode(errors="replace"),
+                                     rf"printed 0\+25 bytes \(fd 1 {how}, fd 2 {how}; sync \w+/\w+; \$VERBOSE false\)")
+                finally:
+                    m.stop("rbtest", env)
+
     def test_learned_set_survives_restart(self):
         env = self.daemon("1,2")
         try:
