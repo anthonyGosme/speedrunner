@@ -1,6 +1,6 @@
 pkgbase = speedrunner-bin
 	pkgdesc = Python, Ruby, PHP and Node command-line tools, preloaded: each tool stays loaded in a daemon that forks it on every call
-	pkgver = 1.1.1
+	pkgver = 1.2.1
 	pkgrel = 1
 	url = https://github.com/anthonyGosme/speedrunner
 	arch = x86_64
@@ -10,9 +10,9 @@ pkgbase = speedrunner-bin
 	conflicts = speedrunner
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/anthonyGosme/speedrunner/releases/download/v1.1.1/speedrunner-x86_64-unknown-linux-musl.tar.gz
-	sha256sums_x86_64 = f8ddeeca68a275d7ee49365236da5727a8653c07add8cabdd78198d6a4ea9670
-	source_aarch64 = https://github.com/anthonyGosme/speedrunner/releases/download/v1.1.1/speedrunner-aarch64-unknown-linux-musl.tar.gz
-	sha256sums_aarch64 = e4bf6ac1038c4f4360ae1b0ca0b253f0242ebd535e074a6ff99662b6ba4ffbbb
+	source_x86_64 = https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.1/speedrunner-x86_64-unknown-linux-musl.tar.gz
+	sha256sums_x86_64 = c71afd810dd89073dd75a7c52f6acb0a2ad0e7cb4d57bf17743284c9df741ad0
+	source_aarch64 = https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.1/speedrunner-aarch64-unknown-linux-musl.tar.gz
+	sha256sums_aarch64 = 2182c49eeee6da403bb43fd10f4979397ff511eef1635e65600090d552de99ff
 
 pkgname = speedrunner-bin
