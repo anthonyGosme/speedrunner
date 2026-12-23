@@ -107,7 +107,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        # Apple Silicon only: Homebrew has no Intel bottles for php any more.
+        # It built php and all it needs from source, and failed after 40 min
+        # (2026-12). The python job still covers the client, Python, Ruby and
+        # Node on Intel.
+        os: [macos-26]
         php: [php@8.4, php]  # php: Homebrew's current, 8.6 on 2026-11-28
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
