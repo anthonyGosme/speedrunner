@@ -142,6 +142,57 @@ class AsNatively(m.Matrix):
         self.assertFalse(os.path.exists(marker), p.stderr)
 
     @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
+    def test_warning_interrupted_by_the_drain_is_not_lost(self):
+        # A load's warning, missing from every served call, three times in CI
+        # on macOS: Ruby writes it with C's fwrite, and ignores its failure
+        # when the timer that drains the pty interrupts it. Here the pty is
+        # full as the warning is printed, so that each write is interrupted.
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = r"""
+          %w[io/console pty socket tmpdir].each { |lib| require lib }
+          src = File.read(ARGV[0])
+          eval(src[0...src.rindex("at_exit { Speedrunner.report_exit }")])
+          tty = Speedrunner::TtyStandIn.new(7, 24, 80)
+          filler = File.open(tty.slave[2].path, File::WRONLY | File::NONBLOCK | File::NOCTTY)
+          lost = lambda do |text, &print|
+            20.times.count do
+              _, err = Speedrunner.capture_fds(tty) do
+                loop { break if filler.write_nonblock("x" * 512, exception: false) == :wait_writable }
+                print.call
+              end
+              !err.include?(text)
+            end
+          end
+          TWICE = 0
+          results = [lost.call("by warn") { warn "by warn" },
+                     lost.call("already initialized constant TWICE") { Object.const_set(:TWICE, 1) },
+                     lost.call("with a category") { Warning[:deprecated] = true; warn "with a category", category: :deprecated }]
+          # Nothing of ours is left once the load is over.
+          results << [$stderr.equal?(STDERR), Warning.singleton_class.method_defined?(:warn, false)]
+          # A tool's own Warning#warn, without a category, is the one called,
+          # even defined after a first warning; so is its Warning.warn, which
+          # stays, and replaces ours without a word under -w.
+          $VERBOSE = true
+          _, err = Speedrunner.capture_fds(tty) do
+            warn "first"
+            Warning.module_eval("remove_method :warn; def warn(message) = $stderr.write('[tool] ' + message)")
+            warn "second", category: :deprecated
+          end
+          results << err
+          _, err = Speedrunner.capture_fds(tty) do
+            eval("def Warning.warn(message, **) = $stderr.write('[own] ' + message)")
+            warn "third"
+          end
+          results << err << Warning.singleton_class.method_defined?(:warn, false)
+          puts results.inspect
+        """
+        with open(shutil.which("rbtest", path=m.BASE_ENV["PATH"])) as f:
+            ruby = f.readline()[2:].split()  # the tool's, not the first on PATH
+        p = subprocess.run([*ruby, "-e", code, os.path.join(repo, "server", "speedrunner_daemon.rb")],
+                           capture_output=True, env=m.BASE_ENV, timeout=60)
+        self.assertEqual(p.stdout.decode(), '[0, 0, 0, [true, false], "first\\n[tool] second\\n", '
+                                            '"[own] third\\n", true]\n', p.stderr[-2000:])
+
     def test_printing_more_than_a_pty_holds_as_it_loads(self):
         env = m.in_private_daemon_env()
         self.addCleanup(m.stop, "rbnoisy", env)

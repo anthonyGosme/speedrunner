@@ -743,7 +743,7 @@ module Speedrunner
     end
     set_timer(DRAIN_INTERVAL_US)
     begin
-      yield
+      whole_warnings { yield }
     ensure
       set_timer(0)
       trap("ALRM", "DEFAULT")
@@ -856,6 +856,46 @@ module Speedrunner
     end
   end
   IO.prepend(TtyReads)
+
+  # A warning (Kernel#warn, or Ruby's own) reaches the original $stderr by
+  # C's fwrite, whose failure Ruby ignores: interrupted by the drain's timer,
+  # the write is not tried again, and the message is lost without an error.
+  # While that timer runs, $stderr is, for the time of each warning, another
+  # IO on the same fd, which Ruby writes to itself, and tries again.
+  #
+  # A singleton method for the time of the block, not a prepended module: Ruby
+  # caches what `super` calls, and would go on calling the original after the
+  # tool redefined Warning#warn. A tool that defines Warning.warn replaces
+  # ours, and it stays.
+  def self.whole_warnings
+    singleton = Warning.singleton_class
+    return yield if singleton.method_defined?(:warn, false)
+
+    io = IO.for_fd(2, "w", autoclose: false)
+    io.sync = true
+    Warning.define_singleton_method(:warn) do |message, **options|
+      original = method(:warn).super_method # looked up each time
+      # Ruby gives a category only to a method that takes one, as ours does.
+      options = {} if original.arity == 1
+      next original.call(message, **options) unless $stderr.equal?(STDERR)
+
+      begin
+        $stderr = io
+        original.call(message, **options)
+      ensure
+        $stderr = STDERR
+      end
+    end
+    singleton.alias_method(:warn, :warn) # no "method redefined" under -w
+    ours = singleton.instance_method(:warn).source_location
+    begin
+      yield
+    ensure
+      if singleton.method_defined?(:warn, false) && singleton.instance_method(:warn).source_location == ours
+        singleton.remove_method(:warn)
+      end
+    end
+  end
 
   def self.tty_stand_in(spec)
     mask, size = spec.to_s.split(":", 2)
