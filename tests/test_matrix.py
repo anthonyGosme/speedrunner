@@ -1480,11 +1480,7 @@ class Failures(Matrix):
         check_output_not_read_in_time(self, "hsnoisy", ["hsnoisy"])
 
     def test_read_to_mark(self):
-        spec = importlib.util.spec_from_file_location(
-            "daemon_under_test", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                              "server", "speedrunner_daemon.py"))
-        daemon = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(daemon)
+        daemon = daemon_module()
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -2675,6 +2671,15 @@ def check_daemon_refuses_bad_dir(test, tool):
             test.assertIn(b"0700", p.stdout + p.stderr + open_log(sock))
 
 
+def daemon_module():
+    """The Python daemon's functions, to call here."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "speedrunner_daemon.py")
+    spec = importlib.util.spec_from_file_location("daemon_under_test", path)
+    daemon = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(daemon)
+    return daemon
+
+
 def open_log(sock):
     try:
         with open(os.path.splitext(sock)[0] + ".log", "rb") as f:
@@ -3307,9 +3312,62 @@ class AsNatively(Matrix):
             if fast.returncode != EXIT_NOT_FAST or time.monotonic() > deadline:
                 break
             time.sleep(0.2)
-        # stdout and stderr of an import are replayed one after the other.
         self.assertEqual(fast.returncode, native.returncode)
-        self.assertEqual(sorted(fast.stdout.splitlines()), sorted(native.stdout.splitlines()))
+        # Not assertEqual: its diff of 200 KB takes minutes.
+        self.assertTrue(fast.stdout == native.stdout, (fast.stdout[:300], native.stdout[:300]))
+
+    def test_order_of_what_a_load_prints_on_both_streams(self):
+        root = tempfile.mkdtemp(dir=ROOT)
+        with open(os.path.join(root, "loudmod.py"), "w") as f:
+            f.write("import sys\n"
+                    "print('out 1')\n"
+                    "print('err 1', file=sys.stderr)\n"
+                    "print('out 2', flush=True)\n"
+                    "print('err 2', file=sys.stderr)\n"
+                    "print('out 3')\n"
+                    "print('err 3', file=sys.stderr)\n"
+                    "print('out tail', end='')\n")
+        tool = os.path.join(root, "loudtool")
+        python = shutil.which("python", path=BASE_ENV["PATH"])
+        with open(tool, "w") as f:
+            f.write(f"#!{python}\nimport loudmod, sys\nprint(' run out')\nprint('run err', file=sys.stderr)\n")
+        os.chmod(tool, 0o755)
+
+        def call(mode, how, env, require_fast=True):
+            if how != "one pipe":
+                return outcome(run(mode, [tool], env=env, tty=how == "terminal", require_fast=require_fast))
+            cmd, extra = command(mode, [tool], require_fast)
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env={**BASE_ENV, **env, **extra}, timeout=60)
+            return p.returncode, p.stdout
+
+        hows = ("terminal", "one pipe", "two pipes")
+        for unbuffered in ({}, {"PYTHONUNBUFFERED": "1"}):
+            for first in hows:  # what the daemon's own load prints on
+                env = {**in_private_daemon_env(), **unbuffered}
+                self.addCleanup(stop, tool, env)
+                call("hs", first, env, require_fast=False)
+                wait_ready(tool, env)
+                for how in hows:
+                    with self.subTest(first=first, how=how, **unbuffered):
+                        native = call("native", how, env)
+                        self.assertEqual(call("hs", how, env, require_fast=False), native)
+                        # Natively only where the order is not known: one file
+                        # for both, a terminal for one of the two loads only.
+                        served = call("hs", how, env)[0] != EXIT_NOT_FAST
+                        self.assertEqual(served, bool(unbuffered) or how == "two pipes"
+                                         or (how == "terminal") == (first == "terminal"))
+                stop(tool, env)
+
+    def test_load_output_keeps_each_stream_whole(self):
+        # Bytes that did not go through sys.stdout (os.write, a subprocess)
+        # were not noted: still all there, on their own fd.
+        daemon = daemon_module()
+        out = daemon.LoadOutput({1: b"raw a\nraw b\nz", 2: b"e1\ne2\n"},
+                                [(2, b"e1\n"), (1, b"a\n"), (2, b"e2\n"), (1, b"never seen")], {1: b"z", 2: b""})
+        self.assertEqual(out.parts, [(2, b"e1\n"), (1, b"raw a\n"), (2, b"e2\n"), (1, b"raw b\n")])
+        self.assertTrue(out)
+        self.assertFalse(daemon.LoadOutput())
 
 
 @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
