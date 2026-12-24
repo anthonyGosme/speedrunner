@@ -1,7 +1,7 @@
 # Maintainer: speedrunner contributors <39555936+anthonyGosme@users.noreply.github.com>
 # The release's static binary, as packaging/update.sh sets version and sums.
 pkgname=speedrunner-bin
-pkgver=1.2.3
+pkgver=1.2.4
 pkgrel=1
 pkgdesc="Python, Ruby, PHP and Node command-line tools, preloaded: each tool stays loaded in a daemon that forks it on every call"
 arch=('x86_64' 'aarch64')
@@ -12,8 +12,8 @@ conflicts=('speedrunner')
 options=('!strip' '!debug')
 source_x86_64=("$url/releases/download/v$pkgver/speedrunner-x86_64-unknown-linux-musl.tar.gz")
 source_aarch64=("$url/releases/download/v$pkgver/speedrunner-aarch64-unknown-linux-musl.tar.gz")
-sha256sums_x86_64=('bb894468d46ab47b2b9c98972f64efefa9360fd8f2d82837e6207de51a806481')
-sha256sums_aarch64=('aa54e9bdfb150ec7ccd6a7b0b6b020f2e95bd804749cd7c81550ced87aa45dac')
+sha256sums_x86_64=('fd131b2e1cff8a12ec1e236abaa5c05ffebcce940d12964416906f81c07cd43e')
+sha256sums_aarch64=('cae5cb5c760494f6c6ee981394cb7c15f5125301ef3adcbab53bb363cdb6a49e')
 
 package() {
   cd "speedrunner-$CARCH-unknown-linux-musl"
