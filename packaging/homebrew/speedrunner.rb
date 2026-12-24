@@ -4,28 +4,28 @@
 class Speedrunner < Formula
   desc "Preloaded Python, Ruby, PHP and Node command-line tools, forked per call"
   homepage "https://github.com/anthonyGosme/speedrunner"
-  version "1.2.2"
+  version "1.2.3"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_intel do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.2/speedrunner-universal-apple-darwin.tar.gz"
-      sha256 "b0d6866a2dffb4788ac1220e2bada38c2f5aa08adfbd2fb8088deba0cf19932e"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-universal-apple-darwin.tar.gz"
+      sha256 "1b9160bba13860f87851ebe3b87524296d48f5efba6553e7cf26dfb72bb1f834"
     end
     on_arm do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.2/speedrunner-universal-apple-darwin.tar.gz"
-      sha256 "b0d6866a2dffb4788ac1220e2bada38c2f5aa08adfbd2fb8088deba0cf19932e"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-universal-apple-darwin.tar.gz"
+      sha256 "1b9160bba13860f87851ebe3b87524296d48f5efba6553e7cf26dfb72bb1f834"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.2/speedrunner-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "9bf7d9d86261e97aac519037d45018e0a4e15080707fb303048ee8de9a598fe7"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "bb894468d46ab47b2b9c98972f64efefa9360fd8f2d82837e6207de51a806481"
     end
     on_arm do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.2/speedrunner-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "acb0ab31ec57fba1cfd681c47e675758e5febc434123ca8409d69a7e62b38216"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "aa54e9bdfb150ec7ccd6a7b0b6b020f2e95bd804749cd7c81550ced87aa45dac"
     end
   end
 
