@@ -564,15 +564,26 @@ class LoadOutput:
     def __bool__(self):
         return any(self.whole.values())
 
-    def order_unknown(self, stdout, stderr):
-        """For a client with these two on one file: stdout is line-buffered on
-        a terminal only, so what it prints falls elsewhere among stderr's.
-        Not with python -u, or PYTHONUNBUFFERED."""
-        return (all(self.whole.values()) and _os_isatty(stdout) != self.stdout_tty
-                and os.path.sameopenfile(stdout, stderr) and not sys.__stdout__.write_through)
+    def unknown_for(self, stdout, stderr):
+        """Why replay() cannot tell what a client with these two natively gets,
+        or None. stdout is line-buffered on a terminal only (not with python
+        -u, or PYTHONUNBUFFERED): on one file with stderr, what it prints
+        falls elsewhere among stderr's; replaced by a stream of the tool's
+        own, it keeps in its buffer, or not, what came before."""
+        replaced = sys.stdout is not STD_STREAMS[1]
+        if _os_isatty(stdout) != self.stdout_tty and self.whole[1] and not STD_STREAMS[1].sr_unbuffered:
+            if replaced:
+                return "import-time terminal state differs: fd 1, and the load printed on it, then replaced it"
+            if self.whole[2] and os.path.sameopenfile(stdout, stderr):
+                return "import-time terminal state differs: fd 1, and the load printed on both streams"
+        if replaced and self.pending[1] and not isinstance(getattr(sys.stdout, "buffer", None), io.BufferedWriter):
+            return "the load left output in a stream of its own"
+        return None
 
     def replay(self):
-        stdout_tty = _os_isatty(1)
+        # With stdout set by the load itself, the terminal changes nothing:
+        # reconfigure() flushed what came before.
+        stdout_tty = self.stdout_tty if stdout_set_by_load() else _os_isatty(1)
         for fd, data in self.parts:
             # Line by line on the terminal of the load: natively still in the
             # buffer of a client that has none.
@@ -588,10 +599,10 @@ class LoadOutput:
 
     @staticmethod
     def leave_in_buffer(fd, data):
-        stream = sys.stdout if fd == 1 else sys.stderr
-        if data and isinstance(stream, TrackedStream) and isinstance(stream.buffer, io.BufferedWriter):
-            stream.buffer.write(data)
-        else:  # unbuffered, or the tool's own stream
+        buffer = getattr(sys.stdout if fd == 1 else sys.stderr, "buffer", None)
+        if data and isinstance(buffer, io.BufferedWriter):
+            buffer.write(data)
+        else:  # unbuffered, or a stream of the tool's own
             write_all(fd, data)
 
 
@@ -800,18 +811,82 @@ def _isatty(fd):
     return TtyReads.note(fd, _os_isatty(fd))
 
 
+PLAIN_LINE_BUFFERING = io.TextIOWrapper.line_buffering.__get__  # noted by no TtyReads
+
+
 class TrackedStream(io.TextIOWrapper):
     """sys.stdin, stdout and stderr: the streams CPython makes, whose
     isatty() TtyReads sees. A subclass, made before any import, so that
-    every reference to them and isinstance() checks stay as natively."""
+    every reference to them and isinstance() checks stay as natively.
+
+    What the tool sets with reconfigure() as it loads is kept: the streams
+    are made again for each call. (Encoding, errors and write_through can be
+    read back from the stream; these two cannot, or not who set them.)"""
+    sr_line = None  # line_buffering, if the tool set it
+    sr_newline = "\n"
+    sr_unbuffered = False  # python -u, or PYTHONUNBUFFERED
 
     def isatty(self):
         return TtyReads.note(self.sr_fd, super().isatty())
+
+    @property
+    def line_buffering(self):
+        # On stdin and stdout it says whether they are terminals.
+        if self.sr_fd != 2 and self.sr_line is None and not self.sr_unbuffered:
+            TtyReads.note(self.sr_fd, _os_isatty(self.sr_fd))
+        return super().line_buffering
+
+    def reconfigure(self, **settings):
+        super().reconfigure(**settings)
+        if settings.get("line_buffering") is not None:
+            self.sr_line = super().line_buffering
+        if "newline" in settings:
+            self.sr_newline = settings["newline"]
+
+    def line_for_fd(self):
+        """The line_buffering a native start gives stdin and stdout, for what
+        their fd is now, unless the tool set its own."""
+        if self.sr_line is not None:
+            return self.sr_line
+        return not self.sr_unbuffered and _os_isatty(self.sr_fd)
+
+    def follow_fd(self):
+        try:
+            line = self.line_for_fd()
+            if PLAIN_LINE_BUFFERING(self) != line:
+                super().reconfigure(line_buffering=line)
+        except ValueError:  # the tool closed or detached it
+            pass
 
     def __reduce_ex__(self, protocol):
         # As dill treats CPython's (pylint -j): the stream of the same name
         # where it is unpickled, where this class does not exist.
         return eval, (f"__import__('sys').{('stdin', 'stdout', 'stderr')[self.sr_fd]}",)
+
+
+STD_STREAMS = {}  # fd -> its TrackedStream, whatever the tool puts in sys
+
+
+def stdout_set_by_load():
+    """Whether the tool's load chose how stdout is buffered."""
+    return sys.stdout is not STD_STREAMS[1] or STD_STREAMS[1].sr_line is not None
+
+
+def std_stream_settings():
+    """To tell whether an import changed the standard streams."""
+    return [(id(getattr(sys, name)), id(getattr(sys, f"__{name}__"))) for name in ("stdin", "stdout", "stderr")] + [
+        (s.sr_line, s.sr_newline, s.write_through, s.encoding, s.errors) for s in STD_STREAMS.values()]
+
+
+def note_opened_streams(tty, seen):
+    """open(1, "w") line-buffers its stream on a terminal, and does not say
+    whether that is why, or buffering=1: as if the load had asked."""
+    for name, fd in (("stdout", 1), ("stderr", 2)):
+        stream = getattr(sys, name)
+        if isinstance(stream, io.TextIOWrapper) and not isinstance(stream, TrackedStream) and "mode" in vars(stream):
+            was = tty is not None and tty.covers(fd)
+            if stream.line_buffering == was:
+                seen.setdefault(fd, was)
 
 
 def rebind_std_streams(noted=False):
@@ -830,17 +905,17 @@ def rebind_std_streams(noted=False):
         if fd:
             stream.flush()
         unbuffered = isinstance(stream.buffer, io.RawIOBase)  # python -u, or PYTHONUNBUFFERED
-        line = stream.line_buffering
+        line = PLAIN_LINE_BUFFERING(stream)
         if noted and fd:
             raw = NotedWrites(fd, "wb", closefd=False)
             size = getattr(raw, "_blksize", 0)
             buffer = raw if unbuffered else io.BufferedWriter(raw, size if size > 1 else io.DEFAULT_BUFFER_SIZE)
             if fd == 1:
-                line = not unbuffered and _os_isatty(fd)
+                line = stream.line_for_fd()
         else:
             buffer = io.open(fd, "rb" if fd == 0 else "wb", buffering=0 if unbuffered else -1, closefd=False)
         (buffer if unbuffered else buffer.raw).name = f"<{name}>"  # as CPython names them
-        stream.__init__(buffer, encoding=stream.encoding, errors=stream.errors, newline="\n",
+        stream.__init__(buffer, encoding=stream.encoding, errors=stream.errors, newline=stream.sr_newline,
                         line_buffering=line, write_through=stream.write_through)
 
 
@@ -855,6 +930,8 @@ def track_std_streams():
         new = TrackedStream(old.detach(), encoding=encoding, errors=errors, newline="\n",
                             line_buffering=line, write_through=through)
         new.sr_fd = fd
+        new.sr_unbuffered = through
+        STD_STREAMS[fd] = new
         if mode is not None:
             new.mode = mode
         setattr(sys, name, new)
@@ -1576,6 +1653,7 @@ def preload(state):
         with EnvReads() as reads, TtyReads() as ttys, FileReads(state) as files:
             state.import_output = capture_fds_during(do_imports, state.tty)
         state.import_env_read = reads.keys
+        note_opened_streams(state.tty, ttys.seen)
         state.import_tty_read = ttys.seen
     except OutputLost as exc:
         state.restart = str(exc)  # a fresh daemon may read it: natively meanwhile
@@ -1642,7 +1720,7 @@ def import_in_daemon(state, names):
     for name in names:
         if name not in sys.modules:
             imported.append(name)
-            before = dict(os.environ)
+            before, streams = dict(os.environ), std_stream_settings()
             try:
                 with (EnvReads() as reads, TtyReads() as ttys, ExtraPath(state.learned_paths),
                       FileReads(state) as files):
@@ -1662,6 +1740,7 @@ def import_in_daemon(state, names):
                    else "printed in the daemon" if output
                    else "read the command line in the daemon" if argv_read
                    else "changed the env in the daemon" if dict(os.environ) != before
+                   else "changed the standard streams in the daemon" if std_stream_settings() != streams
                    else "started a thread in the daemon" if threads_running()
                    else FINALIZER_AT_IMPORT if freeze_heap()
                    else None)
@@ -1733,7 +1812,7 @@ def probe_imports(names, tty=None, paths=(), origins=None, refused=(), each=Fals
                 if name in sys.modules:
                     verdict["ok"].append(name)  # came with an earlier, clean import
                     continue
-                env_before = dict(os.environ)
+                env_before, streams = dict(os.environ), std_stream_settings()
                 try:
                     output, argv_read = reads_argv(
                         lambda: capture_fds_during(lambda: importlib.import_module(name), tty))
@@ -1741,6 +1820,7 @@ def probe_imports(names, tty=None, paths=(), origins=None, refused=(), each=Fals
                            else "prints at import" if output  # natively mid-run
                            else "reads the command line at import" if argv_read
                            else "changes the env at import" if dict(os.environ) != env_before
+                           else "changes the standard streams at import" if std_stream_settings() != streams
                            else "starts a thread at import" if threads_running()
                            else "found in another file than at run time"
                            if origins.get(name, file_of(name)) != file_of(name)
@@ -2000,8 +2080,9 @@ def why_not_fast(state, req, peer_gid, fds, peer_groups=None):
     for fd, was in sorted(state.import_tty_read.items()):
         if _os_isatty(fds[fd]) != was:
             return f"import-time terminal state differs: fd {fd}"
-    if state.import_output.order_unknown(fds[1], fds[2]):
-        return "import-time terminal state differs: fd 1, and the load printed on both streams"
+    unknown = state.import_output.unknown_for(fds[1], fds[2])
+    if unknown:
+        return unknown
     if state.cwd_first:
         # The child puts os.getcwd() first on sys.path, after go.
         if dir_deleted(fds[3]):
@@ -2109,11 +2190,10 @@ def apply_request(state, req, fds):
     signal.pthread_sigmask(signal.SIG_SETMASK, [])
 
     # The streams were created for the daemon's fds: CPython line-buffers
-    # stdin/stdout only on a tty (stderr always), unless unbuffered.
-    buffered = not sys.stdout.write_through
-    for stream in (sys.stdin, sys.stdout):
-        if stream is not None:
-            stream.reconfigure(line_buffering=buffered and stream.isatty())
+    # stdin/stdout only on a tty (stderr always), unless unbuffered. What the
+    # load set stays, and so does a stream of the tool's own.
+    for fd in (0, 1):
+        STD_STREAMS[fd].follow_fd()
 
     # sys.argv[0] as natively: the script as the client ran it, or for a
     # module "-m" while it is found (runpy then sets it to its file).
@@ -2212,6 +2292,22 @@ def flush_open_files(objects):
                 pass  # teardown will retry and report it
 
 
+def flush_replaced_streams():
+    """What is left in the stdout and stderr the tool put others in place of:
+    natively written once its modules are gone."""
+    for name in ("stdout", "stderr"):
+        own, first = getattr(sys, name, None), getattr(sys, f"__{name}__", None)
+        if first is own or first is None:
+            continue
+        try:
+            shared = isinstance(own, io.TextIOWrapper) and own.buffer is first.buffer
+            if first.closed or shared:  # freed first, own closes the buffer they share
+                continue
+        except ValueError:  # detached
+            continue
+        first.flush()
+
+
 def finalizers_pending(objects):
     """Whether teardown has code to run: a __del__, or the finally of a
     suspended generator. `objects` leaves out the frozen heap, which has no
@@ -2257,6 +2353,7 @@ def report_exit():
     try:
         sys.stdout.flush()
         sys.stderr.flush()
+        flush_replaced_streams()
     except Exception:
         # Natively teardown reports it and exits with 120: let the wait status tell.
         return
@@ -2417,6 +2514,7 @@ def keep_argv0(argv0, script):
 def run_tool(state, conn):
     # Natively printed by the imports on every run.
     state.import_output.replay()
+    STD_STREAMS.clear()  # teardown flushes what it frees: held here, they would not be
     CHILD["conn"] = conn
     CHILD["pid"] = os.getpid()
     try:

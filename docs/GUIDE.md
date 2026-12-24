@@ -325,6 +325,8 @@ The reasons you can meet, and what to do:
 | `import-time env keys differ`, `import-time flag check: --x` (Node) | A module listed the environment's keys, or looked for a flag on the command line, as it loaded. | Same, or live with it. |
 | `import-time terminal state differs: fd 1` | The tool asked whether stdout was a terminal as it loaded. The daemon was started from a terminal and this call is piped (`tool \| less`), or the reverse. | Natural; the daemon keeps the state it started with. |
 | `import-time terminal state differs: fd 1, and the load printed on both streams` | The tool printed on stdout and stderr as it loaded, both go to the same place here, and the daemon was started from a terminal and this call is not on one (`tool 2>&1 \| less`), or the reverse. | Natural; the two streams would come out in the wrong order. |
+| `import-time terminal state differs: fd 1, and the load printed on it, then replaced it` | The tool printed as it loaded, then put a `sys.stdout` of its own, and only one of the two, the daemon or this call, is on a terminal. | Natural; what it printed first would come out at the wrong time. |
+| `the load left output in a stream of its own` | The tool put a `sys.stdout` of its own as it loaded, and printed on it without flushing. | Natural. |
 | `gem version chosen on the command line` (Ruby) | A RubyGems binstub was called with `_1.2.3_` to pick a gem version. | Nothing. |
 | `credentials differ from the daemon's` | Your group or supplementary groups differ (`newgrp`, `sg`). | Nothing: it would run with the wrong groups. |
 | `fd 0 is closed` | One of your standard streams is closed. | Nothing. |
