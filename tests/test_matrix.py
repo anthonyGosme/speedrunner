@@ -3365,6 +3365,87 @@ class AsNatively(Matrix):
         for unbuffered in ({}, {"PYTHONUNBUFFERED": "1"}):
             check_order_of_load_output(self, tool, unbuffered)
 
+    def stream_tool(self, name, load, body):
+        """A tool whose module does load, and which then runs body."""
+        root = tempfile.mkdtemp(dir=ROOT)
+        with open(os.path.join(root, f"{name}_mod.py"), "w") as f:
+            f.write(f"import io, os, sys\n{load}\n")
+        tool = os.path.join(root, name)
+        python = shutil.which("python", path=BASE_ENV["PATH"])
+        with open(tool, "w") as f:
+            f.write(f"#!{python}\nimport io, os, sys\n{body}\n")
+        os.chmod(tool, 0o755)
+        return tool
+
+    def check_streams(self, name, load, body):
+        """As natively, served: from a daemon started on a terminal or not,
+        on a terminal or with both streams on one pipe."""
+        tool = self.stream_tool(name, load, f"import {name}_mod\n{body}")
+
+        def call(mode, how, env, require_fast=True):
+            if how == "terminal":
+                return outcome(run(mode, [tool], env=env, tty=True, require_fast=require_fast))
+            cmd, extra = command(mode, [tool], require_fast)
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env={**BASE_ENV, **env, **extra}, timeout=60)
+            return p.returncode, p.stdout
+
+        for first in ("terminal", "pipe"):
+            env = in_private_daemon_env()
+            self.addCleanup(stop, tool, env)
+            call("hs", first, env, require_fast=False)
+            wait_ready(tool, env)
+            for how in ("terminal", "pipe"):
+                with self.subTest(tool=name, first=first, how=how):
+                    self.assertEqual(call("hs", how, env), call("native", how, env))
+            stop(tool, env)
+
+    def test_what_a_load_sets_on_the_streams_is_kept(self):
+        body = ("print('out')\nprint('err', file=sys.stderr)\nprint('end')\n"
+                "print(sys.__stdout__.line_buffering, sys.__stdout__.write_through, file=sys.stderr)")
+        for name, load in (
+                ("lineon", "sys.stdout.reconfigure(line_buffering=True)"),
+                ("lineoff", "sys.stdout.reconfigure(line_buffering=False)"),
+                ("through", "sys.stdout.reconfigure(write_through=True)"),
+                ("newline", "sys.stdout.reconfigure(newline='\\r\\n')"),
+                ("printed", "print('load 1'); sys.stdout.reconfigure(line_buffering=True); print('load', end=' ')"),
+                ("ownline", "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, line_buffering=True)"),
+                ("ownplain", "sys.stdout = io.TextIOWrapper(sys.stdout.buffer)"),
+                ("ownclass", "class Out:\n"
+                             "    def __init__(self, to): self.to = to\n"
+                             "    def write(self, text): self.to.write(text)\n"
+                             "    def flush(self): self.to.flush()\n"
+                             "sys.stdout = Out(sys.stdout)")):
+            self.check_streams(name, load, body)
+
+    def test_output_left_in_a_stream_the_tool_replaced(self):
+        for name, body in (
+                ("replaced", "print('kept'); sys.stdout = open(os.devnull, 'w')"),
+                ("captured", "print('kept'); sys.stdout = io.StringIO(); print('hidden')"),
+                ("dunder", "sys.stdout = open(os.devnull, 'w'); print('kept', file=sys.__stdout__)"),
+                ("noerr", "sys.stderr = open(os.devnull, 'w'); sys.__stderr__.write('kept'); print('out')"),
+                ("none", "print('kept'); sys.stdout = None"),
+                ("shared", "print('a'); sys.stdout = io.TextIOWrapper(sys.stdout.buffer); print('b')")):
+            self.check_streams(name, "pass", body)
+
+    def test_a_learned_module_that_sets_the_streams_is_refused(self):
+        # Loaded in advance, it would set them from the start of the run.
+        tool = self.stream_tool("lateset", "sys.stdout.reconfigure(newline='\\r\\n')",
+                                "def main():\n    print('before', flush=True)\n    import lateset_mod\n"
+                                "    print('after')\nmain()")
+        env = in_private_daemon_env()
+        self.addCleanup(stop, tool, env)
+        run("hs", [tool], env=env, require_fast=False)
+        wait_ready(tool, env)
+        deadline = time.monotonic() + 30
+        while status_field(status(tool, env), "blacklisted") in (None, "0") and time.monotonic() < deadline:
+            run("hs", [tool], env=env, require_fast=False)
+            time.sleep(0.1)
+        self.assertEqual(status_field(status(tool, env), "blacklisted"), "1")
+        served_soon([tool], env=env)
+        _, out, _ = self.assertSame([tool], env=env)
+        self.assertEqual(out, b"before\nafter\r\n")
+
     def test_load_output_keeps_each_stream_whole(self):
         # Bytes that did not go through sys.stdout (os.write, a subprocess)
         # were not noted: still all there, on their own fd.
