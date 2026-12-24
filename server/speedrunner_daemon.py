@@ -282,9 +282,7 @@ def cf_unsafe():
     a few milliseconds: only when the preloaded state changed."""
     if not MACOS:
         return False
-    sys.stdout.flush()
-    sys.stderr.flush()
-    pid = os.fork()
+    pid = os.fork()  # no flush: that child leaves by _exit, and natively nothing flushes here
     if pid == 0:
         try:
             signal.set_wakeup_fd(-1)
@@ -404,7 +402,7 @@ class State:
         self.pre_import_env = {}
         self.import_env_changed = {}
         self.import_env_deleted = set()
-        self.import_output = (b"", b"")
+        self.import_output = LoadOutput()
         self.tool_signals = {}  # handlers modules set as they loaded, for the children
         self.daemon_signals = {}  # the daemon's own, once it serves
         self.fingerprint_paths = []
@@ -520,8 +518,85 @@ class OutputLost(Exception):
     run, so without it nothing can be served."""
 
 
+class NotedWrites(io.FileIO):
+    """Under sys.stdout and sys.stderr while a load is captured: notes what
+    reaches each fd, in order. Each fd has a sink of its own, which says
+    nothing of the order between the two."""
+    current = None
+
+    def write(self, data):
+        n = super().write(data)
+        if n and NotedWrites.current is not None:
+            NotedWrites.current.append((self.fileno(), bytes(memoryview(data).cast("B")[:n])))
+        return n
+
+
+class LoadOutput:
+    """What a load printed: parts, (fd, bytes) in the order they were written,
+    and, per fd, what was still in the stream's buffer as the load ended,
+    which natively comes out later, with what the run prints."""
+
+    def __init__(self, whole=None, writes=(), pending=None, stdout_tty=False):
+        self.whole = whole or {1: b"", 2: b""}
+        self.pending = pending or {1: b"", 2: b""}
+        self.stdout_tty = stdout_tty
+        # What did not go through the streams (os.write, a subprocess, C) was
+        # not noted: it comes before the noted write that follows it on its fd.
+        # Each fd's bytes are the sink's, whatever was noted.
+        runs, at = [], {1: 0, 2: 0}  # (fd, its chunks in a row)
+        end = {fd: len(self.whole[fd]) - len(self.pending[fd]) for fd in (1, 2)}
+
+        def add(fd, upto):
+            if upto > at[fd]:
+                if not runs or runs[-1][0] != fd:
+                    runs.append((fd, []))
+                runs[-1][1].append(self.whole[fd][at[fd]:upto])
+                at[fd] = upto
+
+        for fd, data in writes:
+            found = self.whole[fd].find(data, at[fd], end[fd])
+            if found >= 0:
+                add(fd, found + len(data))
+        for fd in (1, 2):
+            add(fd, end[fd])
+        self.parts = [(fd, b"".join(chunks)) for fd, chunks in runs]
+
+    def __bool__(self):
+        return any(self.whole.values())
+
+    def order_unknown(self, stdout, stderr):
+        """For a client with these two on one file: stdout is line-buffered on
+        a terminal only, so what it prints falls elsewhere among stderr's.
+        Not with python -u, or PYTHONUNBUFFERED."""
+        return (all(self.whole.values()) and _os_isatty(stdout) != self.stdout_tty
+                and os.path.sameopenfile(stdout, stderr) and not sys.__stdout__.write_through)
+
+    def replay(self):
+        stdout_tty = _os_isatty(1)
+        for fd, data in self.parts:
+            # Line by line on the terminal of the load: natively still in the
+            # buffer of a client that has none.
+            if fd == 1 and self.stdout_tty and not stdout_tty:
+                self.leave_in_buffer(fd, data)
+            else:
+                write_all(fd, data)
+        for fd, data in self.pending.items():
+            if fd == 1 and stdout_tty and not self.stdout_tty:
+                write_all(fd, data)
+            else:
+                self.leave_in_buffer(fd, data)
+
+    @staticmethod
+    def leave_in_buffer(fd, data):
+        stream = sys.stdout if fd == 1 else sys.stderr
+        if data and isinstance(stream, TrackedStream) and isinstance(stream.buffer, io.BufferedWriter):
+            stream.buffer.write(data)
+        else:  # unbuffered, or the tool's own stream
+            write_all(fd, data)
+
+
 def capture_fds_during(fn, tty=None):
-    """Run fn() with fds 1 and 2 captured; return their bytes.
+    """Run fn() with fds 1 and 2 captured; return their LoadOutput.
 
     Done at fd level so that stream objects created during imports (e.g.
     logging handlers bound to sys.stderr) stay the real ones. On the fds a
@@ -547,7 +622,9 @@ def capture_fds_during(fn, tty=None):
                 os.dup2(sinks[fd], fd)
         if tty is not None and tty.covers(0):
             os.dup2(tty.slave[0], 0)
-        rebind_std_streams()
+        rebind_std_streams(noted=True)
+        NotedWrites.current = writes = []
+        before_flush = None
         drained = {fd: [] for fd in (1, 2)}
         marks = {fd: new_pty_mark() for fd in (1, 2)}
         ptys = [(fd, sinks[fd]) for fd in (1, 2) if sinks[fd] not in memfds]
@@ -556,11 +633,13 @@ def capture_fds_during(fn, tty=None):
                 try:
                     fn()
                 finally:  # what is buffered may fill a pty too
+                    before_flush = len(writes)
                     sys.stdout.flush()
                     sys.stderr.flush()
                     for fd, _ in ptys:
                         os.write(tty.slave[fd], marks[fd])
         finally:
+            NotedWrites.current = None
             for fd in (0, 1, 2):
                 os.dup2(saved[fd], fd)
             rebind_std_streams()
@@ -576,7 +655,12 @@ def capture_fds_during(fn, tty=None):
             for chunk in iter(lambda: os.read(sink, 65536), b""):
                 chunks.append(chunk)
             captured.append(b"".join(chunks))
-        return tuple(captured)
+        pending = {fd: b"".join(d for to, d in writes[before_flush:] if to == fd) for fd in (1, 2)}
+        whole = dict(zip((1, 2), captured))
+        for fd in (1, 2):  # only if it is what came last
+            if not whole[fd].endswith(pending[fd]):
+                pending[fd] = b""
+        return LoadOutput(whole, writes[:before_flush], pending, tty is not None and tty.covers(1))
     finally:
         for fd in saved + memfds:
             os.close(fd)
@@ -730,12 +814,15 @@ class TrackedStream(io.TextIOWrapper):
         return eval, (f"__import__('sys').{('stdin', 'stdout', 'stderr')[self.sr_fd]}",)
 
 
-def rebind_std_streams():
+def rebind_std_streams(noted=False):
     """After fds 0-2 changed what they point to: give the standard streams
     fresh buffers, made as CPython makes them, for what the fds are now. A
     TextIOWrapper learns at creation whether its fd is seekable, and
     reconfigure() relies on it (ansible's fails on a terminal otherwise).
-    The stream objects themselves stay, as anything may hold them."""
+    The stream objects themselves stay, as anything may hold them.
+
+    noted, for a load: through NotedWrites, and stdout line-buffered if it is
+    a terminal, as natively, not as the daemon's own."""
     for name, fd in (("stdin", 0), ("stdout", 1), ("stderr", 2)):
         stream = getattr(sys, name)
         if not isinstance(stream, TrackedStream):
@@ -743,10 +830,18 @@ def rebind_std_streams():
         if fd:
             stream.flush()
         unbuffered = isinstance(stream.buffer, io.RawIOBase)  # python -u, or PYTHONUNBUFFERED
-        buffer = io.open(fd, "rb" if fd == 0 else "wb", buffering=0 if unbuffered else -1, closefd=False)
+        line = stream.line_buffering
+        if noted and fd:
+            raw = NotedWrites(fd, "wb", closefd=False)
+            size = getattr(raw, "_blksize", 0)
+            buffer = raw if unbuffered else io.BufferedWriter(raw, size if size > 1 else io.DEFAULT_BUFFER_SIZE)
+            if fd == 1:
+                line = not unbuffered and _os_isatty(fd)
+        else:
+            buffer = io.open(fd, "rb" if fd == 0 else "wb", buffering=0 if unbuffered else -1, closefd=False)
         (buffer if unbuffered else buffer.raw).name = f"<{name}>"  # as CPython names them
         stream.__init__(buffer, encoding=stream.encoding, errors=stream.errors, newline="\n",
-                        line_buffering=stream.line_buffering, write_through=stream.write_through)
+                        line_buffering=line, write_through=stream.write_through)
 
 
 def track_std_streams():
@@ -1564,7 +1659,7 @@ def import_in_daemon(state, names):
             keep_tool_signals(state)
             keep_file_reads(state, files)
             why = (LOCK_AT_LOAD if FileReads.lock_seen
-                   else "printed in the daemon" if output != (b"", b"")
+                   else "printed in the daemon" if output
                    else "read the command line in the daemon" if argv_read
                    else "changed the env in the daemon" if dict(os.environ) != before
                    else "started a thread in the daemon" if threads_running()
@@ -1643,7 +1738,7 @@ def probe_imports(names, tty=None, paths=(), origins=None, refused=(), each=Fals
                     output, argv_read = reads_argv(
                         lambda: capture_fds_during(lambda: importlib.import_module(name), tty))
                     why = (LOCK_AT_LOAD if FileReads.lock_seen
-                           else "prints at import" if output != (b"", b"")  # natively mid-run
+                           else "prints at import" if output  # natively mid-run
                            else "reads the command line at import" if argv_read
                            else "changes the env at import" if dict(os.environ) != env_before
                            else "starts a thread at import" if threads_running()
@@ -1905,6 +2000,8 @@ def why_not_fast(state, req, peer_gid, fds, peer_groups=None):
     for fd, was in sorted(state.import_tty_read.items()):
         if _os_isatty(fds[fd]) != was:
             return f"import-time terminal state differs: fd {fd}"
+    if state.import_output.order_unknown(fds[1], fds[2]):
+        return "import-time terminal state differs: fd 1, and the load printed on both streams"
     if state.cwd_first:
         # The child puts os.getcwd() first on sys.path, after go.
         if dir_deleted(fds[3]):
@@ -2319,8 +2416,7 @@ def keep_argv0(argv0, script):
 
 def run_tool(state, conn):
     # Natively printed by the imports on every run.
-    write_all(1, state.import_output[0])
-    write_all(2, state.import_output[1])
+    state.import_output.replay()
     CHILD["conn"] = conn
     CHILD["pid"] = os.getpid()
     try:
@@ -2906,7 +3002,7 @@ def serve(state):
         unlink_socket(state)
         return 0
     log(f"preloaded {state.tool} in {state.preload_s * 1000:.0f} ms, started by "
-        f"{state.origin}; printed {len(state.import_output[0])}+{len(state.import_output[1])} bytes; "
+        f"{state.origin}; printed {len(state.import_output.whole[1])}+{len(state.import_output.whole[2])} bytes; "
         f"{status_text(state)}")
 
     wake_r, wake_w = os.pipe()
