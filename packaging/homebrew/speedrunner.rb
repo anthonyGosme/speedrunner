@@ -4,28 +4,28 @@
 class Speedrunner < Formula
   desc "Preloaded Python, Ruby, PHP and Node command-line tools, forked per call"
   homepage "https://github.com/anthonyGosme/speedrunner"
-  version "1.2.3"
+  version "1.2.4"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_intel do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-universal-apple-darwin.tar.gz"
-      sha256 "1b9160bba13860f87851ebe3b87524296d48f5efba6553e7cf26dfb72bb1f834"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.4/speedrunner-universal-apple-darwin.tar.gz"
+      sha256 "19874ded50e1c1cb49b55ffd78957d47baeec6d06d57c097eb50d0d7577d0b73"
     end
     on_arm do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-universal-apple-darwin.tar.gz"
-      sha256 "1b9160bba13860f87851ebe3b87524296d48f5efba6553e7cf26dfb72bb1f834"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.4/speedrunner-universal-apple-darwin.tar.gz"
+      sha256 "19874ded50e1c1cb49b55ffd78957d47baeec6d06d57c097eb50d0d7577d0b73"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "bb894468d46ab47b2b9c98972f64efefa9360fd8f2d82837e6207de51a806481"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.4/speedrunner-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "fd131b2e1cff8a12ec1e236abaa5c05ffebcce940d12964416906f81c07cd43e"
     end
     on_arm do
-      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.3/speedrunner-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "aa54e9bdfb150ec7ccd6a7b0b6b020f2e95bd804749cd7c81550ced87aa45dac"
+      url "https://github.com/anthonyGosme/speedrunner/releases/download/v1.2.4/speedrunner-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "cae5cb5c760494f6c6ee981394cb7c15f5125301ef3adcbab53bb363cdb6a49e"
     end
   end
 
