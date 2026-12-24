@@ -147,12 +147,16 @@ module Speedrunner
   def self.cf_unsafe?
     return false unless MACOS
 
-    [STDOUT, STDERR].each(&:flush)
+    # What a load printed stays in STDOUT's buffer, as natively nothing flushes
+    # it here: fork flushes $stdout, so another for its time; the child leaves
+    # by exit!, and gets its null fds by dup2, as IO#reopen would flush too.
+    null = File.open(File::NULL, "r+")
+    stdout, $stdout = $stdout, null
     pid = Process.fork do
       signal = Fiddle::Function.new(LIBC["signal"], [Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOIDP)
       %w[SEGV BUS ILL TRAP ABRT].each { |sig| signal.call(Signal.list.fetch(sig), LIBC["_exit"]) }
-      null = File.open(File::NULL, "r+")
-      [STDIN, STDOUT, STDERR].each { |io| io.reopen(null) }
+      dup2 = Fiddle::Function.new(LIBC["dup2"], [Fiddle::TYPE_INT, Fiddle::TYPE_INT], Fiddle::TYPE_INT)
+      [0, 1, 2].each { |fd| dup2.call(null.fileno, fd) }
       sc = Fiddle.dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration")
       Fiddle::Function.new(sc["SCDynamicStoreCopyProxies"], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_VOIDP).call(nil)
       exit!(0)
@@ -161,6 +165,9 @@ module Speedrunner
     end
     Process.wait(pid)
     !$?.success?
+  ensure
+    $stdout = stdout if stdout
+    null&.close
   end
 
   # --- wire format ---------------------------------------------------------
@@ -248,7 +255,7 @@ module Speedrunner
       @import_cwd_files = {} # relative path read as it loaded -> [as it was, there]
       @import_dirs = [] # paths it only found to be directories
       @load_dirs = {} # path -> [made by Dir.mktmpdir?, mode]: see keep_load_dirs
-      @import_output = ["".b, "".b]
+      @import_output = LoadOutput.new
       @fingerprint_paths = []
       @fingerprint = []
       @fingerprint_set = {}
@@ -652,7 +659,117 @@ module Speedrunner
     []
   end
 
-  # Run the block with fds 1 and 2 captured; return their bytes. At fd
+  # Follows, while a load is captured, what is written through STDOUT and
+  # STDERR, in order. Each fd has a sink of its own, which says nothing of the
+  # order between the two. An event is [fd, how far its sink is]: the size of a
+  # file, which says what left the buffer; on a terminal, where Ruby flushes
+  # each write, what was written, as its pty gives it later.
+  class NotedWrites
+    attr_reader :events
+
+    def initialize(files)
+      @files, @events, @on = files, [], true
+    end
+
+    def follow(io, fd)
+      noted = self
+      %i[write syswrite].each do |name|
+        io.define_singleton_method(name) do |*args|
+          args.map! { |arg| arg.is_a?(String) ? arg : arg.to_s }
+          super(*args).tap { noted.note(fd, args) }
+        end
+      end
+      io.define_singleton_method(:flush) { super().tap { noted.note } }
+      %i[write syswrite flush].each { |name| io.singleton_class.alias_method(name, name) } # as in whole_warnings
+    end
+
+    def note(fd = nil, args = nil)
+      return unless @on
+
+      @events << [fd, args.map(&:b).join] if fd && !@files.key?(fd)
+      sizes.each { |event| @events << event }
+    end
+
+    def sizes = @files.map { |fd, file| [fd, file.stat.size] }
+
+    # The load is over: how much of each file's sink is out by now.
+    def stop
+      @on = false
+      sizes.to_h
+    end
+  end
+
+  # What a load printed: parts, [fd, bytes] in the order they were written, and
+  # what was still in STDOUT's buffer as the load ended, which natively comes
+  # out later, with what the run prints. syncs: STDOUT's and STDERR's sync, as
+  # the load left them.
+  class LoadOutput
+    STARTUP_SYNCS = [false, true].freeze # STDERR alone is synchronous
+    attr_reader :whole, :parts, :pending
+    attr_accessor :syncs
+
+    def initialize(whole = { 1 => "".b, 2 => "".b }, events = [], out = {}, stdout_tty = false, syncs = STARTUP_SYNCS)
+      @whole, @stdout_tty, @syncs = whole, stdout_tty, syncs
+      ends = whole.to_h { |fd, data| [fd, out.fetch(fd, data.bytesize)] }
+      at = { 1 => 0, 2 => 0 }
+      runs = [] # [fd, its bytes in a row]
+      add = lambda do |fd, upto|
+        next if upto <= at[fd]
+
+        runs << [fd, "".b] if runs.empty? || runs[-1][0] != fd
+        runs[-1][1] << whole[fd].byteslice(at[fd], upto - at[fd])
+        at[fd] = upto
+      end
+      # What did not go through STDOUT or STDERR (a subprocess, C) was not
+      # noted: on a terminal, it comes before the noted write that follows it on
+      # its fd. Each fd's bytes are its sink's, whatever was noted.
+      events.each do |fd, mark|
+        if mark.is_a?(Integer)
+          add.call(fd, [mark, ends[fd]].min)
+        elsif (found = whole[fd].index(mark, at[fd]))
+          add.call(fd, found + mark.bytesize)
+        end
+      end
+      ends.each { |fd, upto| add.call(fd, upto) }
+      @parts = runs
+      @pending = whole.to_h { |fd, data| [fd, data.byteslice(ends[fd]..)] }
+    end
+
+    def any? = @whole.any? { |_, data| !data.empty? }
+
+    def sync_changed? = @syncs != STARTUP_SYNCS
+
+    # For a client with these two on one file: STDOUT is buffered unless it is
+    # a terminal, so what it prints falls elsewhere among STDERR's.
+    def order_unknown?(stdout, stderr)
+      @whole.none? { |_, data| data.empty? } && stdout.tty? != @stdout_tty && File.identical?(stdout, stderr)
+    end
+
+    def replay
+      buffered = !STDOUT.tty?
+      @parts.each do |fd, data|
+        # Written at once on the terminal of the load: natively still in the
+        # buffer of a client that has none.
+        fd == 1 && @stdout_tty && buffered ? leave_in_buffer(data) : write_all(fd, data)
+      end
+      buffered ? leave_in_buffer(@pending[1]) : write_all(1, @pending[1])
+      write_all(2, @pending[2])
+    end
+
+    private
+
+    def leave_in_buffer(data)
+      # In STDOUT's own encoding, or it would convert it.
+      STDOUT.write(data.dup.force_encoding(STDOUT.external_encoding || Encoding.default_external)) unless data.empty?
+    end
+
+    def write_all(fd, data)
+      io = fd == 1 ? STDOUT : STDERR
+      data = data.byteslice(io.syswrite(data)..) until data.empty?
+    end
+  end
+
+  # Run the block with fds 1 and 2 captured; return its LoadOutput. At fd
   # level, so that IO objects created meanwhile stay the real ones. On the
   # fds a TtyStandIn covers, a pty stands in, so that code checking for a
   # terminal finds what the client that started us has.
@@ -672,16 +789,23 @@ module Speedrunner
     end
     drained = { sinks[0] => "".b, sinks[1] => "".b }
     marks = { 1 => new_pty_mark, 2 => new_pty_mark }
+    noted = NotedWrites.new([1, 2].zip(sinks).select { |_, sink| sink.is_a?(File) }.to_h)
+    out = load_syncs = nil
     begin
       STDIN.reopen(tty.slave[0]) if tty&.covers?(0)
       STDOUT.reopen(tty&.covers?(1) ? tty.slave[1] : sinks[0])
       STDERR.reopen(tty&.covers?(2) ? tty.slave[2] : sinks[1])
+      STDOUT.sync, STDERR.sync = LoadOutput::STARTUP_SYNCS # reopen takes the slave's
+      noted.follow(STDOUT, 1) # until the next reopen, which drops singleton methods
+      noted.follow(STDERR, 2)
       # For the log: a load's output once came back empty, cause unknown.
       @last_capture = [1, 2].map { |fd| "fd #{fd} #{tty&.covers?(fd) ? "pty" : "file"}" }.join(", ") +
                       "; sync #{STDOUT.sync}/#{STDERR.sync}; $VERBOSE #{$VERBOSE.inspect}"
       draining_ptys(sinks.grep_v(File), drained) do
-        yield
+        whole_warnings(noted) { yield }
       ensure # what is buffered may fill a pty too
+        out = noted.stop
+        load_syncs = [STDOUT.sync, STDERR.sync]
         [STDOUT, STDERR].each { |io| io.flush rescue nil }
         [1, 2].each do |fd|
           next unless tty&.covers?(fd)
@@ -698,10 +822,9 @@ module Speedrunner
       STDERR.reopen(saved[2])
       STDOUT.sync, STDERR.sync = syncs
     end
-    sinks.each_with_index.map do |f, i|
-      next (f.rewind; f.read.b) if f.is_a?(File)
+    whole = [1, 2].zip(sinks).to_h do |fd, f|
+      next [fd, (f.rewind; f.read.b)] if f.is_a?(File)
 
-      fd = i + 1
       data = read_to_mark(f, drained[f], marks[fd])
       # A second mark, written once the first is read: what comes between
       # them was printed by the load, yet reached the pty after its end.
@@ -711,8 +834,9 @@ module Speedrunner
       rest = read_to_mark(f, "".b, late)
       raise OutputLost, "#{rest.bytesize} bytes of fd #{fd} came after the end of the load" unless rest.empty?
 
-      data
+      [fd, data.b]
     end
+    LoadOutput.new(whole, noted.events, out, !sinks[0].is_a?(File), load_syncs)
   ensure
     (saved || []).each(&:close)
     (sinks || []).each { |f| f.close if f.is_a?(File) }
@@ -743,7 +867,7 @@ module Speedrunner
     end
     set_timer(DRAIN_INTERVAL_US)
     begin
-      whole_warnings { yield }
+      yield
     ensure
       set_timer(0)
       trap("ALRM", "DEFAULT")
@@ -860,19 +984,21 @@ module Speedrunner
   # A warning (Kernel#warn, or Ruby's own) reaches the original $stderr by
   # C's fwrite, whose failure Ruby ignores: interrupted by the drain's timer,
   # the write is not tried again, and the message is lost without an error.
-  # While that timer runs, $stderr is, for the time of each warning, another
-  # IO on the same fd, which Ruby writes to itself, and tries again.
+  # While a load is captured, $stderr is, for the time of each warning, another
+  # IO on the same fd, which Ruby writes to itself, and tries again; its place
+  # among the other writes is then noted too.
   #
   # A singleton method for the time of the block, not a prepended module: Ruby
   # caches what `super` calls, and would go on calling the original after the
   # tool redefined Warning#warn. A tool that defines Warning.warn replaces
   # ours, and it stays.
-  def self.whole_warnings
+  def self.whole_warnings(noted)
     singleton = Warning.singleton_class
     return yield if singleton.method_defined?(:warn, false)
 
     io = IO.for_fd(2, "w", autoclose: false)
     io.sync = true
+    noted.follow(io, 2)
     Warning.define_singleton_method(:warn) do |message, **options|
       original = method(:warn).super_method # looked up each time
       # Ruby gives a category only to a method that takes one, as ours does.
@@ -1119,8 +1245,9 @@ module Speedrunner
         end
         keep_file_reads(state)
         keep_env_change(state, env_before)
+        state.import_output.syncs = output.syncs if output.sync_changed? # from the start of the run, as for ENV
         why = if LOCK_SEEN[0] then LOCK_AT_LOAD
-              elsif output != ["".b, "".b] then "printed in the daemon"
+              elsif output.any? then "printed in the daemon"
               elsif argv_read then "read the command line in the daemon"
               elsif threads_running? then "started a thread in the daemon"
               end
@@ -1264,7 +1391,7 @@ module Speedrunner
         why = begin
           output, argv_read = reads_argv { capture_fds(tty) { require file } }
           if LOCK_SEEN[0] then LOCK_AT_LOAD
-          elsif output != ["".b, "".b] then "prints at load" # natively mid-run
+          elsif output.any? then "prints at load" # natively mid-run
           elsif argv_read then "reads the command line at load"
           elsif threads_running? then "starts a thread at load"
           elsif (m = mismatch.call(file)) then m
@@ -1535,6 +1662,9 @@ module Speedrunner
     state.import_tty_read.sort.each do |fd, was|
       return "import-time terminal state differs: fd #{fd}" if fds[fd].tty? != was
     end
+    if state.import_output.order_unknown?(fds[1], fds[2])
+      return "import-time terminal state differs: fd 1, and the load printed on both streams"
+    end
     nil
   end
 
@@ -1595,8 +1725,7 @@ module Speedrunner
     [STDIN, STDOUT, STDERR].zip(encodings) do |io, (ext, int)|
       io.set_encoding(ext, int) if [io.external_encoding, io.internal_encoding] != [ext, int]
     end
-    STDOUT.sync = false # as at startup: STDERR alone is synchronous
-    STDERR.sync = true
+    STDOUT.sync, STDERR.sync = state.import_output.syncs
     chdir_to(cwd)
     fds[0, 4].each(&:close)
     bridge_tty(fds[4]) if fds.size > 4 # kept open, close-on-exec, for the run
@@ -1727,8 +1856,7 @@ module Speedrunner
 
   def self.run_tool(state, conn)
     # Natively printed by the requires on every run.
-    STDOUT.syswrite(state.import_output[0]) unless state.import_output[0].empty?
-    STDERR.syswrite(state.import_output[1]) unless state.import_output[1].empty?
+    state.import_output.replay
     CHILD[:conn] = conn
     CHILD[:pid] = Process.pid
     CHILD[:script] = state.script
@@ -2017,7 +2145,7 @@ module Speedrunner
       return
     end
     log("preloaded #{state.tool} in #{(state.preload_s * 1000).round} ms, started by " \
-        "#{state.origin}; printed #{state.import_output[0].bytesize}+#{state.import_output[1].bytesize} bytes " \
+        "#{state.origin}; printed #{state.import_output.whole[1].bytesize}+#{state.import_output.whole[2].bytesize} bytes " \
         "(#{last_capture}); #{status_text(state)}")
 
     wake_r, wake_w = IO.pipe

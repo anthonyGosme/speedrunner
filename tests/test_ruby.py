@@ -156,10 +156,10 @@ class AsNatively(m.Matrix):
           filler = File.open(tty.slave[2].path, File::WRONLY | File::NONBLOCK | File::NOCTTY)
           lost = lambda do |text, &print|
             20.times.count do
-              _, err = Speedrunner.capture_fds(tty) do
+              err = Speedrunner.capture_fds(tty) do
                 loop { break if filler.write_nonblock("x" * 512, exception: false) == :wait_writable }
                 print.call
-              end
+              end.whole[2]
               !err.include?(text)
             end
           end
@@ -173,16 +173,16 @@ class AsNatively(m.Matrix):
           # even defined after a first warning; so is its Warning.warn, which
           # stays, and replaces ours without a word under -w.
           $VERBOSE = true
-          _, err = Speedrunner.capture_fds(tty) do
+          err = Speedrunner.capture_fds(tty) do
             warn "first"
             Warning.module_eval("remove_method :warn; def warn(message) = $stderr.write('[tool] ' + message)")
             warn "second", category: :deprecated
-          end
+          end.whole[2]
           results << err
-          _, err = Speedrunner.capture_fds(tty) do
+          err = Speedrunner.capture_fds(tty) do
             eval("def Warning.warn(message, **) = $stderr.write('[own] ' + message)")
             warn "third"
-          end
+          end.whole[2]
           results << err << Warning.singleton_class.method_defined?(:warn, false)
           puts results.inspect
         """
@@ -192,6 +192,46 @@ class AsNatively(m.Matrix):
                            capture_output=True, env=m.BASE_ENV, timeout=60)
         self.assertEqual(p.stdout.decode(), '[0, 0, 0, [true, false], "first\\n[tool] second\\n", '
                                             '"[own] third\\n", true]\n', p.stderr[-2000:])
+
+    @unittest.skipUnless(HS_BIN, "needs the speedrunner client")
+    def test_order_of_what_a_load_prints_on_both_streams(self):
+        for name, lib in (("plain", "puts 'out 1'\nwarn 'err 1'\nputs 'out 2'\nSTDOUT.flush\n"
+                                    "$stderr.puts 'err 2'\nputs 'out 3'\nwarn 'err 3'\nprint 'out tail'\n"),
+                          ("sync", "$stdout.sync = true\nputs 'out 1'\nwarn 'err 1'\nputs 'out 2'\n")):
+            root = tempfile.mkdtemp(dir=m.ROOT)
+            with open(os.path.join(root, "loudlib.rb"), "w") as f:
+                f.write(lib)
+            tool = os.path.join(root, "loudtool")
+            with open(shutil.which("rbtest", path=m.BASE_ENV["PATH"])) as f:
+                shebang = f.readline()
+            with open(tool, "w") as f:
+                f.write(f"{shebang}require {json.dumps(os.path.join(root, 'loudlib.rb'))}\n"
+                        "puts ' run out'\nwarn 'run err'\nputs $stdout.sync\n")
+            os.chmod(tool, 0o755)
+            with self.subTest(load=name):
+                m.check_order_of_load_output(self, tool)
+
+    def test_load_output_keeps_each_stream_whole(self):
+        # What did not go through STDOUT (a subprocess, C) was not noted: still
+        # all there, on its own fd, and so are bytes that are not text.
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = r"""
+          src = File.read(ARGV[0])
+          eval(src[0...src.rindex("at_exit { Speedrunner.report_exit }")])
+          O = Speedrunner::LoadOutput
+          tty = O.new({ 1 => "raw a\nraw b\n\xFF".b, 2 => "e1\ne2\n".b },
+                      [[2, "e1\n".b], [1, "a\n".b], [2, "e2\n".b], [1, "never seen".b]], {}, true)
+          file = O.new({ 1 => "o1\no2\nleft".b, 2 => "e1\n".b }, [[1, 3], [2, 0], [1, 3], [2, 3]], { 1 => 6, 2 => 3 })
+          p tty.parts, file.parts, file.pending.to_a, tty.any?, O.new.any?
+        """
+        with open(shutil.which("rbtest", path=m.BASE_ENV["PATH"])) as f:
+            ruby = f.readline()[2:].split()  # the tool's, not the first on PATH
+        p = subprocess.run([*ruby, "-e", code, os.path.join(repo, "server", "speedrunner_daemon.rb")],
+                           capture_output=True, env=m.BASE_ENV, timeout=60)
+        self.assertEqual(p.stdout.decode().splitlines(), [
+            r'[[2, "e1\n"], [1, "raw a\n"], [2, "e2\n"], [1, "raw b\n\xFF"]]',
+            r'[[1, "o1\n"], [2, "e1\n"], [1, "o2\n"]]',
+            '[[1, "left"], [2, ""]]', "true", "false"], p.stderr[-2000:])
 
     def test_printing_more_than_a_pty_holds_as_it_loads(self):
         env = m.in_private_daemon_env()
