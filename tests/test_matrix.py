@@ -2671,6 +2671,35 @@ def check_daemon_refuses_bad_dir(test, tool):
             test.assertIn(b"0700", p.stdout + p.stderr + open_log(sock))
 
 
+def check_order_of_load_output(case, tool, extra_env=None):
+    """A tool that prints on both streams as it loads: in the native order,
+    whatever its daemon's own load, and the call, print on."""
+    def call(mode, how, env, require_fast=True):
+        if how != "one pipe":
+            return outcome(run(mode, [tool], env=env, tty=how == "terminal", require_fast=require_fast))
+        cmd, extra = command(mode, [tool], require_fast)
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env={**BASE_ENV, **env, **extra}, timeout=60)
+        return p.returncode, p.stdout
+
+    hows = ("terminal", "one pipe", "two pipes")
+    for first in hows:  # what the daemon's own load prints on
+        env = {**in_private_daemon_env(), **(extra_env or {})}
+        case.addCleanup(stop, tool, env)
+        call("hs", first, env, require_fast=False)
+        wait_ready(tool, env)
+        for how in hows:
+            with case.subTest(first=first, how=how, **(extra_env or {})):
+                native = call("native", how, env)
+                case.assertEqual(call("hs", how, env, require_fast=False), native)
+                # Natively only where the order is not known: one file for
+                # both, and a terminal for only one of the two loads.
+                served = call("hs", how, env)[0] != EXIT_NOT_FAST
+                case.assertEqual(served, bool(extra_env) or how == "two pipes"
+                                 or (how == "terminal") == (first == "terminal"))
+        stop(tool, env)
+
+
 def daemon_module():
     """The Python daemon's functions, to call here."""
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "speedrunner_daemon.py")
@@ -3333,31 +3362,8 @@ class AsNatively(Matrix):
             f.write(f"#!{python}\nimport loudmod, sys\nprint(' run out')\nprint('run err', file=sys.stderr)\n")
         os.chmod(tool, 0o755)
 
-        def call(mode, how, env, require_fast=True):
-            if how != "one pipe":
-                return outcome(run(mode, [tool], env=env, tty=how == "terminal", require_fast=require_fast))
-            cmd, extra = command(mode, [tool], require_fast)
-            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               env={**BASE_ENV, **env, **extra}, timeout=60)
-            return p.returncode, p.stdout
-
-        hows = ("terminal", "one pipe", "two pipes")
         for unbuffered in ({}, {"PYTHONUNBUFFERED": "1"}):
-            for first in hows:  # what the daemon's own load prints on
-                env = {**in_private_daemon_env(), **unbuffered}
-                self.addCleanup(stop, tool, env)
-                call("hs", first, env, require_fast=False)
-                wait_ready(tool, env)
-                for how in hows:
-                    with self.subTest(first=first, how=how, **unbuffered):
-                        native = call("native", how, env)
-                        self.assertEqual(call("hs", how, env, require_fast=False), native)
-                        # Natively only where the order is not known: one file
-                        # for both, a terminal for one of the two loads only.
-                        served = call("hs", how, env)[0] != EXIT_NOT_FAST
-                        self.assertEqual(served, bool(unbuffered) or how == "two pipes"
-                                         or (how == "terminal") == (first == "terminal"))
-                stop(tool, env)
+            check_order_of_load_output(self, tool, unbuffered)
 
     def test_load_output_keeps_each_stream_whole(self):
         # Bytes that did not go through sys.stdout (os.write, a subprocess)
